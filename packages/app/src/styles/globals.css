@@ -1,0 +1,2193 @@
+/*
+ * DS 参考设计语言 · 设计 token 层
+ * ---------------------------------------------------------------------------
+ * 逆向自一套外部设计语言的线上样式（来源留本机不入库），设计规范见
+ *   docs/design-system.md
+ *
+ * 本层只提供 `--ds-*` 设计变量（颜色/圆角/间距/阴影/模糊），以 `[data-ds-theme]`
+ * 作用域承载，**不使用 `:root`**，因此与下面的 Mineradio 主题（`--fc-*`）和
+ * shadcn 变量完全隔离、互不覆盖。
+ *
+ * 定位说明：本项目的视觉改造以「设计规范 + token」落地，不引入 DS 原站的
+ * 组件类库（.ds-btn-* / .ds-container 等）。原因：这套风格是作为**设计指导**
+ * 使用的，软件自身的组件语义类（.btn-primary / .card-* / .glass-* 等）已经
+ * 承担了组件层职责，再叠一层 .ds- 组件类只会产生两套并行的组件词汇。
+ * 若需要查看 DS 原站组件的完整视觉样例，另见（不参与生产构建）：
+ *   packages/app/src/styles/ds-components.reference.css
+ *   packages/app/public/ds-showcase.html
+ *
+ * 必须放在文件最顶部（@tailwind 之前）：CSS 规范要求 @import 先于其他规则，
+ * 且本项目的 PostCSS 未装 postcss-import，靠 Vite 内建 CSS 处理解析 —— 放在
+ * @tailwind 之后会被静默丢弃（已实测）。
+ */
+@import './ds-tokens.css';
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/*
+ * Aurora Music — DS 参考设计语言结构 + Mineradio mint 品牌
+ * ---------------------------------------------------------------------------
+ * 风格取向：结构 / 材质 / 排版 / 中性灰阶取自 DS 参考设计语言
+ * （规范见 docs/design-system.md，取值唯一权威来源
+ * src/styles/ds-tokens.css 的 `--ds-*`）；**主交互色保留 Mineradio mint**。
+ *
+ * 配色体系（收敛为「2 色相 + 中性灰阶」，见下方变量块）：
+ *   主色 = mint（--fc-accent / --tw-mint），承担全部交互语义
+ *   辅助色 = 辅助蓝（--fc-accent-2），**不参与交互语义**，仅歌词高亮 / 装饰 / 频谱次色
+ *   其余一律走 DS 中性灰阶；危险语义单独用 --tw-coral
+ *
+ * 核心：
+ *   1. 深色优先；页面底 / 表面 / 发丝边 / 文字灰阶按 DS 中性灰阶重排
+ *   2. 主交互色 mint #00F5D4（浅色 #009C88）
+ *   3. 玻璃材质：模糊半径向 DS 的 --ds-blur-glass(12px) 收敛，阴影层数大幅精简
+ *   4. SVG 玻璃滤镜（control-glass-svg-ok 启用 url() 滤镜，由 GlassSvgFilter 组件提供）
+ *   5. 字体：**保持项目原有中文优先栈不变**（设计稿不引入商业品牌字体，避免版权风险）
+ *   6. ambient-backdrop 提供封面色光晕供玻璃折射
+ *
+ * ⚠️ 本文件有两个独立 token 块：`:root`（深色，默认）与 `html:not(.dark)`（浅色）。
+ *    **任何「主题感知」变量的改动必须同步改两处**，否则一种主题正常、另一种崩掉。
+ *    验证脚本：见本任务自检（深浅双块同步检查）。
+ */
+
+@layer base {
+  :root {
+    /* ===== Mineradio 配色（深色优先）· 中性灰阶对齐 DS =====
+     * DS: 页面底 #0a0a0a；表面为半透明白叠加 hsla(0,0%,100%,.06/.04/.02/.015/.12) */
+    --fc-bg: #08090C;
+    --fc-paper: #101318;
+    --fc-ink: #FFFFFF;
+    --fc-ink-2: #DEE3EA;
+    --fc-muted: #9BA4B0;
+    --fc-hair: #23272E;
+    --fc-hair-2: #333941;
+    /* 品牌主交互色：保留 Mineradio mint（项目品牌识别，语义为「交互」） */
+    --fc-accent: #00F5D4;
+    --fc-accent-hov: #00E0BE;
+    --fc-accent-rgb: 0, 245, 212;
+    /* ===== 配色体系：mint 主色 + 单一辅助色 + DS 中性灰阶 =====
+     * 收敛原则（避免「两套颜色词汇并行」）：
+     *   - 交互语义色只有 mint 一个（--fc-accent / --tw-mint / --chill-* 已删）
+     *   - 辅助色只有 DS 蓝一个，**不参与交互语义**，仅用于歌词高亮与装饰
+     *   - 其余一律走 DS 中性灰阶，不再新增第三、第四色相
+     * 历史遗留的 --chill-cyan/-blue/-mint、--champagne*、--coral、--fc-blue、
+     * --fc-warm、--fc-ds-blue* 全部 0 引用，已删除；原先实际使用的
+     * 香槟金（频谱 42°、TitleBar hover）现统一走 --fc-accent-2。 */
+    --fc-accent-2: #4d9fd8;
+
+    color-scheme: dark;
+
+    /* ===== 主题感知基础色（RGB 三元组，供 Tailwind <alpha-value> 使用） =====
+     * white 在浅色主题下翻转为深墨色，让全站 text-white/* / bg-white/* 自动适配；
+     * mint / coral 在浅色主题下加深以保证浅底对比度 */
+    --tw-white: 255 255 255;
+    --tw-mint: 0 245 212;
+    /* mint 作**文字色**时的独立令牌（浅色主题下需压暗，见下方浅色块的说明） */
+    --tw-mint-text: 0 245 212;
+    --tw-coral: 255 83 103;
+    /* mint 按钮上的前景色：深色主题 mint 很亮用深墨字，浅色主题 mint 加深后用白字 */
+    --tw-mint-fg: 3 6 8;
+
+    /* ===== 玻璃材质（通透化重做） =====
+     * 改造前问题：底为 rgba(18,18,18,.72)，72% 不透明的近黑把背景「盖住」，
+     * 玻璃只呈现自己的深灰，看不出背后色场 —— 模糊白付。
+     * 现采用参考站实测的做法：玻璃底是「压暗场」而非「不透明灰」——
+     * 参考站代码卡片用 rgba(0,0,0,.2)（20% 黑）叠在明亮色场上，既压住亮度
+     * 保证文字可读，又让色场色相完整透出。这里沿用同一思路，用低 alpha 的
+     * 冷调黑（带一点蓝，模拟玻璃散射）替代原来的 72% 近黑。 */
+    /* 玻璃底 = 「轻微压暗」+「白色提亮」两层叠加：
+     * 单用半透明黑，在色场较暗的区域玻璃会比页面更黑（像挖了个洞）；
+     * 叠一层极淡白后，玻璃在任何底色上都稳定地「比背景亮一档」，
+     * 这才是玻璃该有的存在感（对应 DS 的 surface 叠色哲学）。 */
+    /* 压暗层的冷黑 alpha 是「通透度」的主旋钮，不是模糊半径。
+     * 实测标定：受光场色 L≈0.0576 上，冷黑 .26 的 regular 玻璃合成后
+     * L≈0.0474（ΔL=-0.010）；而 floating/popover 原先用 .48/.50，
+     * 合成后 L≈0.027（ΔL=-0.030）—— 是 regular 的三倍压暗，
+     * 结果「浮层」比普通面板更不透，与层级语义相反。
+     * 现统一收敛：越靠上的层级压暗越轻，靠 inset 高光与投影区分层次，
+     * 而不是靠「谁更黑」。
+     * ⚠️ 上层浮层仍压得更暗一点点（.20 vs .16），因为浮层背后可能是
+     *    任意内容（歌词、封面），需要略强的可读性兜底。 */
+    --glass-regular-bg: linear-gradient(rgba(255,255,255,.045), rgba(255,255,255,.028)), rgba(10, 13, 18, .72);
+    --glass-floating-bg: linear-gradient(rgba(255,255,255,.05), rgba(255,255,255,.035)), rgba(8, 11, 16, .80);
+    --glass-floating-border: rgba(255,255,255,.16);
+    --glass-floating-shadow: 0 16px 48px rgba(0,0,0,.30), inset 0 1px 0 rgba(255,255,255,.20);
+    /* 液态玻璃浮层的投影：比普通 glass-floating 更深、更收，
+     * 因为折射后的玻璃「更厚」，需要更强的落地感来支撑这份厚度；
+     * inset 高光不进这里（由 .glass-liquid::before 单独画，便于做上下不对称）。 */
+    --glass-liquid-shadow: 0 18px 52px rgba(0,0,0,.36), 0 2px 8px rgba(0,0,0,.20);
+    /* 液态玻璃本体：比 glass-floating 更透 —— 液态玻璃的「透」靠让背景色场
+     * 透上来，而不是靠降低白度；只保留一层极淡白作为材质自身的散射。 */
+    --glass-liquid-bg: linear-gradient(rgba(255,255,255,.055), rgba(255,255,255,.038)), rgba(0, 8, 18, .20);
+    --glass-liquid-border: rgba(255,255,255,.18);
+    --glass-liquid-border-hover: rgba(255,255,255,.26);
+    /* 液态玻璃的厚度层（单条声明，::before 直接引用）：
+     * 上=1px 零模糊的锐亮线（掠射反射）；下=1.5px 偏移 + 1px 模糊的柔折返光。
+     * 数值经并排实测校准：alpha 过低（.20/.08）玻璃发平无厚度，
+     * 过高（.44/.22）退化成描边；.34/.18 是「有厚度但不描边」的最佳点。 */
+    --glass-liquid-edge: inset 0 1px 0 0 rgba(255,255,255,.34), inset 0 -1.5px 1px -1px rgba(255,255,255,.18);
+    /* 贴窗口顶沿的玻璃（侧栏/右栏/移动抽屉）：顶边锐亮线会裸露成
+     * 窗口上沿的白线，只保留底部柔折返光。见 .glass-flush-top。 */
+    --glass-liquid-edge-flush-top: inset 0 -1.5px 1px -1px rgba(255,255,255,.18);
+
+    /* 表面层：四级明度阶梯（画布 → 侧栏 → 卡片 → 浮起）。
+     * 色场收进角落后，卡片不再需要「让色场透上来」——内容区背后已经是实色画布，
+     * 半透明灰只会让卡片与画布糊在一起。这里改用高不透明度的冷灰实色 + 极淡白渐变，
+     * 明度差由 token 保证，而不是依赖背后恰好有光。
+     * 实测合成值（画布 #08090C 上）：侧栏 ≈ #14171B、卡片 ≈ #1C1F23、浮起 ≈ #23272E。 */
+    --surface-card-bg: rgba(255,255,255,.045);
+    --surface-card-border: rgba(255,255,255,.09);
+    --surface-tile-1-bg: linear-gradient(150deg, rgba(255,255,255,.055), rgba(255,255,255,.028)), rgba(16, 19, 24, .88);
+    --surface-tile-2-bg: linear-gradient(150deg, rgba(255,255,255,.07), rgba(255,255,255,.04)), rgba(22, 26, 32, .92);
+    --surface-tile-fg: #ffffff;
+    /* 暗色下卡片可以有真实外投影了：背后是实色画布而非色场，
+     * 投影不会再「裸进卡片间隙形成更暗的圆角色带」（旧注释里的顾虑随色场收敛一起消失）。 */
+    --card-utility-shadow: 0 2px 8px rgba(0,0,0,.28), 0 10px 28px rgba(0,0,0,.18), inset 0 1px 0 rgba(255,255,255,.06);
+    --card-utility-hover-shadow: 0 6px 16px rgba(0,0,0,.34), 0 18px 44px rgba(0,0,0,.26), inset 0 1px 0 rgba(255,255,255,.10);
+
+    --btn-icon-color: rgba(255,255,255,.70);
+    --btn-icon-hover-color: #ffffff;
+    --btn-icon-hover-bg: rgba(255,255,255,.06);
+    --btn-pearl-color: rgba(255,255,255,.86);
+
+    --hero-color: rgba(255,255,255,.98);
+    --track-fill: rgba(255,255,255,.12);
+    --scrollbar-thumb: rgba(255,255,255,.20);
+    --scrollbar-thumb-hover: rgba(255,255,255,.32);
+
+    /* 标题栏按钮：DS 化——去掉多层 inset 发光，改 1px 发丝边 + 单层投影 */
+    --titlebar-btn-bg: rgba(255,255,255,.04);
+    --titlebar-btn-fg: rgba(255,255,255,.72);
+    --titlebar-btn-border: rgba(255,255,255,.08);
+    --titlebar-btn-shadow: 0 2px 8px rgba(0,0,0,.20);
+    --titlebar-btn-hover-bg: rgba(255,255,255,.08);
+    --titlebar-btn-hover-border: rgba(255,255,255,.16);
+    --titlebar-btn-hover-shadow: 0 4px 12px rgba(0,0,0,.24);
+    --titlebar-hover-accent: #fff1bd;
+
+    /* shadcn 兼容变量（深色）· 灰阶对齐 DS */
+    --background: 0 0% 4%;
+    --foreground: 0 0% 100%;
+    --card: 0 0% 10%;
+    --card-foreground: 0 0% 100%;
+    --popover: 0 0% 15%;
+    --popover-foreground: 0 0% 100%;
+    --primary: 174 100% 48%;
+    --primary-foreground: 0 0% 4%;
+    --secondary: 0 0% 12%;
+    --secondary-foreground: 0 0% 100%;
+    --muted: 0 0% 12%;
+    --muted-foreground: 0 0% 55%;
+    --accent: 0 0% 12%;
+    --accent-foreground: 0 0% 100%;
+    --destructive: 354 100% 60%;
+    --destructive-foreground: 0 0% 100%;
+    --border: 0 0% 12%;
+    --input: 0 0% 12%;
+    --ring: 174 100% 48%;
+
+    /* 字体：保持项目原有栈不做改动。
+     * 设计稿中不引入任何外部品牌字体（Host Grotesk / DM Sans / Fragment Mono 等
+     * 均为商业字体，存在版权风险），因此这里沿用原来的中文优先栈。 */
+    --font-sans: "Noto Sans SC","PingFang SC","HarmonyOS Sans SC","Alibaba PuHuiTi","Inter",-apple-system,BlinkMacSystemFont,system-ui,sans-serif;
+    --font-mono: "JetBrains Mono","Geist Mono","SF Mono",ui-monospace,monospace;
+
+    /* 间距：对齐 DS 的 4/8/12/16/24/32/40/56/80 阶梯
+     * （原 --space-sm=12px、--space-md=17px 不符合任何阶梯，已规范） */
+    --space-xxs: 4px;
+    --space-xs: 8px;
+    --space-sm: 12px;
+    --space-md: 16px;
+    --space-lg: 24px;
+    --space-xl: 32px;
+    --space-xxl: 40px;
+    --space-huge: 56px;
+    --space-mega: 80px;
+
+    /* 圆角：对齐 DS 阶梯 pill100 / card24 / panel16 / media,input10 / sm8
+     * 项目既有语义键可以平移到 DS 阶梯（内容宽度、高度均不变，无布局位移风险）：
+     *   --r-sm  8px  → DS sm     8px  （不变）
+     *   --r-md  11px → DS media  10px （图标按钮 / 输入框 / 分段控件）
+     *   --r-lg  18px → DS panel  16px （卡片 / 面板，本文件三处 .card-* 的实际消费点）
+     * 另新增 DS 专名键，供新代码直接按 DS 术语取用。 */
+    --r-xs: 6px;
+    --r-sm: 8px;
+    --r-md: 10px;
+    --r-lg: 16px;
+    --r-xl: 20px;
+    --r-2xl: 24px;
+    --r-3xl: 32px;
+    --r-pill: 100px;
+    --r-ds-card: 24px;
+    --r-ds-panel: 16px;
+    --r-ds-media: 10px;
+    --r-ds-input: 10px;
+    --r-ds-sm: 8px;
+    --r-ds-pill: 100px;
+
+    /* Saved 玻璃面板/按钮系统。
+     * ⚠️ 播放条必须有**自己的实色底**：`.player-console` 的 background 会整条覆盖
+     * `.glass-saved-panel` 的 background（同层、后者在文件里更靠后），旧值只写了
+     * 一层 7.5%→4% 的白渐变，等于把玻璃底完全丢掉 —— 播放条因此只剩「透明白 + 模糊」，
+     * 在色场上就是一条洗白的雾带，控件对比度全被吃掉。现由 --player-console-bg 供底。 */
+    --saved-panel-glass-bg: linear-gradient(rgba(255,255,255,.05), rgba(255,255,255,.03)), rgba(14, 17, 22, .86);
+    --saved-panel-glass-filter: blur(24px) saturate(1.5) brightness(1.04);
+    /* 播放条玻璃：厚度层（上锐下柔）+ 落地投影。
+     * 它是主界面最显眼的玻璃，用完整的 --glass-liquid-edge 强度。 */
+    --saved-panel-glass-shadow: 0 10px 40px rgba(0,0,0,.42), 0 2px 10px rgba(0,0,0,.28), inset 0 1px 0 0 rgba(255,255,255,.30), inset 0 -1.5px 1px -1px rgba(255,255,255,.16);
+    --saved-panel-glass-radius: 100px;
+    /* 完整档播放条的底色：比侧栏/卡片再亮一档，是画面里最「实」的表面。
+     * 顶部略亮的斜向渐变给出受光面，底不透明度 .92 保证控件在任何封面色上都有稳定对比。 */
+    --player-console-bg: linear-gradient(150deg, rgba(255,255,255,.075), rgba(255,255,255,.03) 62%), rgba(20, 24, 30, .92);
+    --saved-button-glass-bg: rgba(255,255,255,.06);
+    --saved-button-glass-filter: blur(20px) saturate(1.5) brightness(1.05);
+    --saved-button-glass-svg-filter: url(#mineradio-control-glass-filter) saturate(1);
+    --saved-button-glass-shadow: inset 0 1px 0 rgba(255,255,255,.16), 0 4px 14px rgba(0,0,0,.26);
+    --saved-button-glass-hover-bg: rgba(255,255,255,.10);
+    --saved-button-glass-hover-shadow: inset 0 1px 0 rgba(255,255,255,.22), 0 6px 18px rgba(0,0,0,.30);
+
+    /* 产品图阴影（未消费，统一走 DS 克制投影） */
+    --product-shadow: 0 4px 16px rgba(0, 0, 0, 0.20);
+
+    /* 缓动 */
+    --ease-apple: cubic-bezier(0.25, 0.1, 0.25, 1);
+    --ease-mineradio: cubic-bezier(0.16, 1, 0.3, 1);
+    --ease-mineradio-soft: cubic-bezier(0.22, 1, 0.36, 1);
+
+    /* ===== ambient 色场（封面色驱动，默认品牌 mint + 深蓝） =====
+     * ⚠️ 色场是**角落辉光**，不是全屏雾。旧版三层色斑各自 inset:-20% 铺满视口，
+     * 叠加后整个画面被冲成一片青蓝雾：侧栏与内容区失去边界、次级文字对比度被吃掉、
+     * 播放条玻璃背后没有明暗差因而「洗白」。现在把每层收进一个角落，
+     * 画面中心保持 --ambient-base 的实色，玻璃只在边缘有光可折射。
+     * alpha 同步下调：收小面积后单位面积的光强不变，但总光通量大幅下降，
+     * 不再需要靠低 alpha 去抵消「铺满」带来的累积亮度。 */
+    --ambient-from: rgba(0, 214, 186, 0.22);
+    --ambient-to: rgba(28, 96, 168, 0.30);
+    --ambient-glow: rgba(74, 140, 200, 0.20);
+    /* 色场底层 = 页面实色底。与 --fc-bg 同值，保证色斑之外的区域就是设计规定的画布色，
+     * 而不是「另一个更亮的蓝底」——后者正是侧栏/内容分不开的根因。 */
+    --ambient-base: #08090C;
+    --ambient-strength: 1;
+
+    --tile-border-rgb: 255 255 255;
+  }
+}
+
+/* ===== 语言作用域：英文字体栈 =====
+ * 中文界面沿用上面的中文优先栈（CJK 走 Noto Sans SC），此处不重复声明；
+ * 英文界面必须把 Inter 提到最前——Noto Sans SC / PingFang SC 等 CJK 字体自带
+ * 拉丁字形，排在前面时浏览器逐字符回退会先用它们渲染英文，Inter 永远轮不到。
+ * 只覆盖字体栈：字号、字距、间距体系与 --ds-* token 一律不动。
+ * 该属性的真值由首屏脚本与 I18nProvider 维护（见 packages/app/index.html）。 */
+@layer base {
+  html[data-locale="en"] {
+    --font-sans: "Inter","Noto Sans SC","PingFang SC","HarmonyOS Sans SC","Alibaba PuHuiTi",-apple-system,BlinkMacSystemFont,system-ui,sans-serif;
+  }
+}
+
+/* ===== 老 WebView 的按钮背景兜底（车机整片白块事故） =====
+ * 病灶：preflight 的按钮复位规则把选择器写成
+ *   button, input:where([type=button]), input:where([type=reset]), input:where([type=submit]) { background-color: transparent; … }
+ * 而 CSS 对**选择器列表**是全有或全无：解析不出 `:where()` 的老引擎（该伪类要
+ * Chrome 88+，车机 WebView 常年停在 65–87）判定这条选择器无效，于是**整条规则连
+ * 其中本来有效的 `button` 一起被丢弃**。后果是所有没有显式背景类的裸 <button>
+ * 失去作者背景声明，回落到 UA 默认的 buttonface；车机上又缺 `color-scheme: dark`
+ * （Chrome 81+）去把它压暗，就落成浅灰 #EFEFEF。
+ *
+ * 为什么症状出现在曲目列表：列表每一行恰好都是裸 <button>（MusicHallDetailPage /
+ * PlaylistPage / RecentPage / LikedPage / VirtualTrackTable / SearchOverlay），
+ * 于是一整张表变成一片白块，白底白字把歌名、歌手、时长全吃掉；正在播放的那行因为
+ * 带 `bg-mint/[0.07]`（自带作者背景）反而正常，画面读起来就是「一行深色 + 一大片白」。
+ *
+ * 为什么补在这里而不是改 preflight：preflight 来自 tailwindcss 包，改 node_modules
+ * 不进版本库。这里用不含 `:where()` 的老语法重述同一条复位，语义与 preflight 等价
+ * （元素选择器，specificity 0,0,1），`.pill` / `bg-*` / `.row-hover` 等类选择器照旧
+ * 覆盖它；现代浏览器上这条与 preflight 里那条完全重复，表现一个字都不变。
+ * 另外两条含 `:where()` 的 preflight 规则不需要兜底：`abbr:where([title])` 有同义 UA
+ * 规则，`[hidden]:where(:not([hidden=until-found]))` 的 display:none 由 UA 样式表保证。
+ *
+ * 回归方法：把产物 CSS 中「选择器列表含 `:where(` 」的规则整条剔除（等价于老引擎的
+ * 解析结果）后渲染同一份曲目行 DOM —— 修复前行背景算出 rgb(239,239,239)，修复后与
+ * 深色底一致。 */
+@layer base {
+  button,
+  input[type='button'],
+  input[type='reset'],
+  input[type='submit'] {
+    background-color: transparent;
+    background-image: none;
+  }
+}
+
+/* ===== 浅色主题：html 未带 .dark 时整体翻转 =====
+ * 深色为默认（:root 中是暗色值）；用户选择浅色/系统浅色时，
+ * App.tsx 移除 .dark 类，此块翻转所有主题感知变量。
+ * 关键：--tw-white 翻转为深墨色，全站 text-white/* 、bg-white/* 、
+ * border-white/* 等 400+ 处硬编码"白"自动变为深色墨字/深色叠层。
+ * 圆角 / 间距 / 字体 / 缓动等主题无关项只在 :root 声明，此处不重复。 */
+@layer base {
+  html:not(.dark) {
+    color-scheme: light;
+
+    --tw-white: 23 25 29;
+    --tw-mint: 0 156 136;
+    /* mint 作文字色：品牌薄荷绿 #009C88 在白底上只有 3.29:1（design-system §4.4 已禁止
+     * 把它当正文/文字色）。这里给「文字用 mint」一个压暗一档的同色相值 #00806F：
+     * 实测 on #FAFAFA 5.19:1、on #FFFFFF 5.46:1，达 AA；白字 on 它 5.46:1，也达 AA。
+     * 填充仍走 --tw-mint（品牌原值），两者只在浅色主题下不同。 */
+    --tw-mint-text: 0 128 111;
+    --tw-coral: 226 59 82;
+    /* mint 填充上的前景色：**深墨**而不是白。
+     * 白字 on #009C88 实测 3.44:1，低于 AA —— 上一版把浅色档设成白字，
+     * 于是浅色主题里所有 mint 填充块（分段控件选中项、pill-mint、胶囊标签）
+     * 的文字都不达标；深墨 #030608 on 同一个底是 5.91:1，两种主题都成立。
+     * 这也让 .btn-primary 里那条「刻意硬编码 #030608」的历史特例不再必要
+     * （保留不动，两者现在同值）。 */
+    --tw-mint-fg: 3 6 8;
+
+    /* 浅色画布：冷调纸灰。比旧值 #F9F8F8 更冷、更暗一档，
+     * 这样白色卡片/侧栏才能「浮起来」——旧值与白表面只差 6 个亮度级，
+     * 叠上青色色场后两者几乎同色，层级完全塌掉。 */
+    --fc-bg: #EBEEF2;
+    --fc-paper: #FFFFFF;
+    --fc-ink: #14181F;
+    --fc-ink-2: #333A45;
+    --fc-muted: #525A67;
+    --fc-hair: #DCE1E8;
+    --fc-hair-2: #C6CDD7;
+    /* 品牌主交互色：mint 浅底加深版（保留品牌识别） */
+    --fc-accent: #009C88;
+    --fc-accent-hov: #008574;
+    --fc-accent-rgb: 0, 156, 136;
+    /* 辅助色（浅底加深版；与深色同一色相，仅压暗保证可读） */
+    --fc-accent-2: #2b7db5;
+
+    /* shadcn 兼容变量（浅色）· 灰阶对齐 DS */
+    --background: 0 0% 98%;
+    --foreground: 220 16% 15%;
+    --card: 0 0% 100%;
+    --card-foreground: 220 16% 15%;
+    --popover: 0 0% 100%;
+    --popover-foreground: 220 16% 15%;
+    --primary: 172 100% 30%;
+    --primary-foreground: 0 0% 100%;
+    --secondary: 0 0% 96%;
+    --secondary-foreground: 220 16% 15%;
+    --muted: 0 0% 96%;
+    --muted-foreground: 220 9% 39%;
+    --accent: 0 0% 96%;
+    --accent-foreground: 220 16% 15%;
+    --destructive: 352 76% 47%;
+    --destructive-foreground: 0 0% 100%;
+    --border: 0 0% 90%;
+    --input: 0 0% 90%;
+    --ring: 172 100% 30%;
+
+    /* 玻璃材质：浅色下是「提亮场」——同样降低不透明度让色场透出，
+     * 但方向相反（用半透明白提亮，而非半透明黑压暗）。
+     * 浅色底本身亮，玻璃需保留足够白度保证黑字可读，因此白度下限比
+     * 深色的压暗上限更保守：regular 收到 .40 后，黑字在受光场上仍 >7:1。
+     * floating/popover 原先 .68/.70 远超 regular，浮层反而最不透；
+     * 现收敛到与 regular 同量级（仅高一点保证弹层可读性）。 */
+    --glass-regular-bg: rgba(255,255,255,.72);
+    --glass-floating-bg: rgba(255,255,255,.86);
+    --glass-floating-border: rgba(0,0,0,.08);
+    --glass-floating-shadow: 0 16px 44px rgba(20,40,70,.14), inset 0 1px 0 rgba(255,255,255,.9);
+    /* 浅色下投影必须更轻更散：暗投影落在亮背景上极易显脏，
+     * 且浅色玻璃本身靠「白」而非「深」建立层次。 */
+    --glass-liquid-shadow: 0 18px 48px rgba(20,40,70,.16), 0 2px 8px rgba(20,40,70,.08);
+    /* 浅色液态玻璃：白色必须保持足够高，否则黑字对比度会崩
+     * （实测浅色玻璃降到 .40 时正文仍 >7:1；再低就有风险）。 */
+    --glass-liquid-bg: linear-gradient(rgba(255,255,255,.72), rgba(255,255,255,.60));
+    --glass-liquid-border: rgba(0,0,0,.10);
+    --glass-liquid-border-hover: rgba(0,0,0,.16);
+    /* 浅色下厚度层同样收敛：亮背景上白色高光的对比差本就小，
+     * 给太强会出现明显白边。 */
+    --glass-liquid-edge: inset 0 1px 0 0 rgba(255,255,255,.90), inset 0 -1.5px 1px -1px rgba(255,255,255,.55);
+    --glass-liquid-edge-flush-top: inset 0 -1.5px 1px -1px rgba(255,255,255,.55);
+
+    --saved-panel-glass-bg: rgba(255,255,255,.82);
+    --saved-panel-glass-shadow: 0 10px 34px rgba(20,40,70,.16), 0 2px 8px rgba(20,40,70,.08), inset 0 1px 0 0 rgba(255,255,255,.95), inset 0 -1.5px 1px -1px rgba(255,255,255,.6);
+    /* 浅色播放条底：与深色同一职责（见 :root 处注释）——必须是实色白，
+     * 否则 .player-console 覆盖掉玻璃底后只剩一层透明白，控件在浅底上辨不出。 */
+    --player-console-bg: linear-gradient(150deg, rgba(255,255,255,.96), rgba(255,255,255,.88) 62%);
+    --saved-button-glass-bg: rgba(255,255,255,.62);
+    --saved-button-glass-shadow: inset 0 1px 0 rgba(255,255,255,.9), 0 4px 14px rgba(20,40,70,.10);
+    --saved-button-glass-hover-bg: rgba(255,255,255,.82);
+    --saved-button-glass-hover-shadow: inset 0 1px 0 rgba(255,255,255,.95), 0 6px 18px rgba(20,40,70,.12);
+
+    /* 表面分层（浅色）：画布 #EBEEF2 → 侧栏白 .72 → 卡片白 .92 → 浮起纯白。
+     * 色场收进角落后内容区背后是实色画布，卡片可以接近纯白而不必「让色场透上来」，
+     * 明度差因此稳定存在，不再依赖背后恰好有光。 */
+    --surface-card-bg: rgba(255,255,255,.92);
+    --surface-card-border: rgba(20,30,45,.08);
+    --surface-tile-1-bg: linear-gradient(150deg, rgba(255,255,255,.95), rgba(255,255,255,.88));
+    --surface-tile-2-bg: linear-gradient(150deg, #ffffff, #fbfcfd);
+    --surface-tile-fg: #14181F;
+    --tile-border-rgb: 0 0 0;
+    --card-utility-shadow: 0 1px 3px rgba(20,30,45,.06), 0 8px 24px rgba(20,30,45,.08), inset 0 1px 0 rgba(255,255,255,.9);
+    --card-utility-hover-shadow: 0 4px 12px rgba(20,30,45,.10), 0 18px 44px rgba(20,30,45,.13), 0 0 0 1px rgba(var(--fc-accent-rgb),.22), inset 0 1px 0 rgba(255,255,255,.95);
+
+    --btn-icon-color: rgba(20,24,31,.72);
+    --btn-icon-hover-color: #14181F;
+    --btn-icon-hover-bg: rgba(20,24,31,.06);
+    --btn-pearl-color: rgba(20,24,31,.82);
+
+    --hero-color: rgba(20,24,31,.98);
+    --track-fill: rgba(20,30,45,.10);
+    --scrollbar-thumb: rgba(20,30,45,.20);
+    --scrollbar-thumb-hover: rgba(20,30,45,.34);
+
+    --titlebar-btn-bg: rgba(0,0,0,.004);
+    --titlebar-btn-fg: rgba(30,35,44,.70);
+    --titlebar-btn-border: rgba(0,0,0,.08);
+    --titlebar-btn-shadow: 0 2px 8px rgba(0,0,0,.05);
+    --titlebar-btn-hover-bg: rgba(255,255,255,.65);
+    --titlebar-btn-hover-border: rgba(0,0,0,.14);
+    --titlebar-btn-hover-shadow: 0 4px 12px rgba(0,0,0,.07);
+    --titlebar-hover-accent: #8a6320;
+
+    /* ambient 色场（浅色）：与深色同一策略——收进角落，中心留实色画布。
+     * 浅色是「越加越亮」，铺满时白玻璃叠在近白场上等于消失；
+     * 收小面积后 alpha 反而可以略提，让角落的光真正看得见。 */
+    --ambient-from: rgba(0, 176, 152, 0.20);
+    --ambient-to: rgba(77, 159, 216, 0.24);
+    --ambient-glow: rgba(56, 170, 235, 0.16);
+    --ambient-base: #EBEEF2;
+    --ambient-strength: 1;
+  }
+}
+
+/* ===== 浅色主题组件级覆盖（无法通过变量翻转的细节） ===== */
+/* 歌词高亮：白→蓝的亮字在浅底上不可见，翻转为深墨色（已唱）→ 半透明墨（未唱）。
+ * 发光同样走 drop-shadow（理由见下方 .lyric-active 处），浅底上改用同色相的弱光。 */
+html:not(.dark) .lyric-active {
+  filter: drop-shadow(0 0 10px rgba(0, 156, 136, 0.20)) drop-shadow(0 0 22px rgba(0, 132, 155, 0.12));
+}
+
+html:not(.dark) .lyric-word {
+  --lyric-lit: #14181C;
+  /* 未唱半边不能比相邻非当前行还淡：0.50 在浅底上约 3.3:1，而相邻行走 /45→.62、
+     /70→.85 分档（4.9~9:1），会出现「正在唱的一句反而是全屏最淡的正文」。
+     0.62 与 /45 分档同档（≈4.9:1），仍明显淡于已唱的 #14181C，填充感不丢。 */
+  --lyric-dim: rgba(20, 24, 28, 0.62);
+}
+
+/* 通用滑块在浅底上翻转为深色（seek/volume 播放条已无可见滑块，不受影响） */
+html:not(.dark) input[type='range']::-webkit-slider-thumb {
+  background: radial-gradient(circle at 34% 28%, #2A2E35 0, #16181D 28%, rgba(22,24,29,.86) 74%);
+  box-shadow: 0 0 0 1px rgba(23,25,29,.30), 0 0 12px rgba(0,156,136,.25);
+}
+
+/* 浅色主题的色场由 --ambient-* token 驱动（见 html:not(.dark) 变量块），
+ * 此处不再覆盖 .ambient-blob，否则会盖掉色场本身。 */
+
+/* ===== 浅色主题可读性：低透明度文字加深 =====
+ * 深色主题里 text-white/30~60 是"暗灰白"，视觉层级靠亮度差；
+ * 翻转到浅底后同透明度变成"浅灰墨"，对比度不足（/40 仅 ~2.6:1）。
+ * 这里按透明度分档提升不透明度，保证次要文字 ≥ 4.5:1 对比度，
+ * 无需逐个修改组件里的 text-white 透明度类。
+ * 注意：只覆盖纯文本颜色类（text-white/xx），不动背景/边框等叠层。 */
+html:not(.dark) .text-white\/30,
+html:not(.dark) .text-white\/35 { color: rgb(var(--tw-white) / .58); }
+html:not(.dark) .text-white\/40,
+html:not(.dark) .text-white\/45 { color: rgb(var(--tw-white) / .67); }
+html:not(.dark) .text-white\/50,
+html:not(.dark) .text-white\/55 { color: rgb(var(--tw-white) / .75); }
+html:not(.dark) .text-white\/60 { color: rgb(var(--tw-white) / .81); }
+html:not(.dark) .text-white\/70 { color: rgb(var(--tw-white) / .88); }
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+
+  :root {
+    /* ===== 窗口顶部浮层带高度（唯一事实源） =====
+     * 这条带子不占文档流（TitleBar 与内容列的顶栏工具带都是 absolute 浮层），
+     * 因此它的高度会被三处引用：① 侧栏 / 内容列 / 右侧瓷砖的顶部留白补偿；
+     * ② 内容列顶栏工具带自身；③ 歌曲详情页滚动容器的上延量与内容首行留白。
+     * 三处原先各写 `pt-11` / `h-11` / `-top-11` / `md:pt-[76px]` 四个魔数，
+     * 改一次高度要同时找齐四个落点（漏一处就是「内容被顶栏压住」或「凭空多一段空白」）。
+     * 现在带高只在这里定义，各处一律引用本变量。
+     *
+     * 为什么是 68px：带内主控件是 44px 的搜索入口（DS lg 档，与主播放按钮同档），
+     * 上下各留 12px（DS 间距阶梯的标准档）= 68px。带高沿用 44px 时，控件要么顶满
+     * 整条（上下 0 空隙、贴着窗口边），要么被压到 30px 才放得下 —— 前者是「过于靠近顶部」，
+     * 后者是「有点小」，两个抱怨同源：带子本身太矮，装不下一个正经的主入口控件。
+     * 60px 试过（上下各 8px），入口只从 y=4 挪到 y=8，仍读作贴在天花板上。 */
+    --titleband-h: 68px;
+  }
+
+  /* 矮屏（高 <780px，判据与 Tailwind 的 short: 档同源，见 lib/viewportTiers.ts）：
+   * 浮层带收窄到 56px。带内主控件是 44px 的搜索入口，56px 仍留上下各 6px 余量，
+   * 不会压到窗口边；而这 12px 在手机横屏（一屏 412px）、车机 720p、窗口最小高度上
+   * 是实打实的内容高度。所有引用本变量的留白（侧栏 / 内容列 / 详情页首行）同步收窄，
+   * 不会出现「内容被顶栏压住」或「凭空多一段空白」——这正是本变量存在的意义。 */
+  @screen short {
+    :root {
+      --titleband-h: 56px;
+    }
+  }
+
+  html, body {
+    background: var(--fc-bg);
+    color: var(--fc-ink);
+  }
+
+  body {
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.47;
+    letter-spacing: -0.1px;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    overflow: hidden;
+    text-rendering: optimizeLegibility;
+    user-select: none;
+  }
+
+  /* 应用内导航项由 NavLink 渲染成真实 <a href="#/liked">，封面等图片则是原生可拖拽元素。
+   * Chromium 默认把两者都当拖拽源：长按（触屏）或按住拖动（鼠标）会弹出原生的
+   * 「链接 / 图片拖拽预览」气泡，内容是解析后的绝对 URL —— 生产环境即
+   * file:///C:/Users/<用户名>/.../app-dist/index.html#/liked 或本地封面路径，
+   * 视觉突兀且泄露本机路径。应用内没有把链接/图片拖出窗口的用法，统一关闭拖拽源。 */
+  a[href],
+  img {
+    -webkit-user-drag: none;
+  }
+
+  #root {
+    @apply h-screen w-screen;
+  }
+
+  .font-display { font-family: var(--font-sans); font-weight: 700; }
+  .font-text { font-family: var(--font-sans); }
+  .font-mono { font-family: var(--font-mono); }
+
+  /* 桌面软件不是网页：聚焦态**不画焦点环**。
+   * 曾经的 mint 双层环（2px + 3px offset）已按设计决定取消——点击任何按钮 / 图标 /
+   * 链接都会浮出一个绿色方框，与整体玻璃材质冲突，视觉上像调试高亮。
+   * 注意这里必须显式 `outline: none` 而不是删掉整条规则：直接删除会让 Chromium 的
+   * 默认焦点框（蓝/白细线）重新出现，比原来的自定义环更突兀。
+   * 可访问性反馈改由控件自身的 hover / active / 展开态承担。
+   *
+   * ⚠️ 写法是**单个 `:focus` 伪类**（CSS2 就有），不是 `:where(…)` / `:focus-visible`
+   * 组成的列表——这一条是两次车机事故换来的：
+   *   1. 2026-10 歌曲列表整片白块：preflight 的按钮复位把 `:where()` 写进选择器列表，
+   *      老车机 WebView（Chrome 84–87）解析不出 → 整条规则连有效的 `button` 一起丢弃；
+   *   2. 2026-11 车机橙色焦点框：本条规则原先写的是 `:where(…):focus,
+   *      :where(…):focus-visible`，同样整条失效，裸 <button> 点击后于是浮出 UA 默认
+   *      焦点框（Android 老 Chromium 画 `outline: auto` + `-webkit-focus-ring-color`）。
+   * CSS 对选择器列表是全有或全无，所以这里只保留**不依赖任何新语法的单伪类**：
+   * 老引擎一定解析得出，同时把 contenteditable、第三方控件、Radix 焦点哨兵这些
+   * 原先不在枚举列表里的元素也一起覆盖（不必再逐个补选择器）。
+   * `:focus` 天然包含 `:focus-visible` 的命中面（Electron 里鼠标点击按钮也可能命中
+   * 后者），一条即可，不写第二条。
+   * 回归锁：scripts/verify-webview-compat.mjs（静态断言 + `--render` 聚焦探针）。 */
+  :focus {
+    outline: none;
+    outline-offset: 0;
+  }
+  ::selection { background: rgb(var(--tw-mint) / .24); color: var(--fc-ink); }
+
+  .brand-mark {
+    display: inline-flex;
+    flex: none;
+    overflow: hidden;
+    border-radius: 28%;
+    box-shadow: 0 4px 16px rgba(0,0,0,.22), 0 0 0 1px rgb(var(--tw-white) / .10);
+  }
+  .brand-mark img { display: block; width: 100%; height: 100%; object-fit: cover; }
+
+  /* 文本语义类（简化，统一用 Tailwind 任意值更灵活） */
+  .text-hero { font-size: clamp(34px, 4.6vw, 58px); font-weight: 760; line-height: 0.98; letter-spacing: 0; color: var(--hero-color); }
+  .text-display { font-size: 28px; font-weight: 700; line-height: 1.1; letter-spacing: -0.374px; }
+  .text-tagline { font-size: 21px; font-weight: 600; line-height: 1.19; letter-spacing: 0.231px; }
+  .text-body-strong { font-size: 17px; font-weight: 600; line-height: 1.24; letter-spacing: -0.374px; }
+  .text-body { font-size: 14px; font-weight: 400; line-height: 1.47; letter-spacing: -0.224px; }
+  .text-caption { font-size: 12px; font-weight: 400; line-height: 1.43; letter-spacing: -0.12px; color: var(--fc-muted); }
+  .text-caption-strong { font-size: 12px; font-weight: 600; line-height: 1.29; letter-spacing: -0.12px; }
+  .text-micro { font-size: 10.5px; font-weight: 650; letter-spacing: 0.7px; text-transform: uppercase; }
+}
+
+/* ===== Mineradio 组件语义类 ===== */
+@layer components {
+  /* ===== Mineradio SVG 玻璃材质 =====
+   * glass-saved-panel: 底栏/控制台玻璃面板（圆角50px + 8层阴影 + RGB色差）
+   * glass-saved-button: 控制按钮玻璃（11px圆角 + 3层阴影）
+   * glass-floating: 浮动卡片玻璃（16px圆角 + 30px blur）
+   * glass-regular（常驻面板）与 glass-liquid（浮层首选）见各自定义处的长注释
+   */
+  .glass-saved-panel {
+    background: var(--saved-panel-glass-bg);
+    border: 0;
+    border-radius: var(--saved-panel-glass-radius);
+    backdrop-filter: var(--saved-panel-glass-filter);
+    -webkit-backdrop-filter: var(--saved-panel-glass-filter);
+    box-shadow: var(--saved-panel-glass-shadow);
+  }
+  /* 底栏玻璃面板使用纯透明 blur，不启用 SVG 位移滤镜（避免背后文字翻转扭曲） */
+  html.control-glass-svg-ok .glass-saved-panel {
+    backdrop-filter: var(--saved-panel-glass-filter);
+    -webkit-backdrop-filter: var(--saved-panel-glass-filter);
+  }
+  .glass-saved-panel::before, .glass-saved-panel::after { content: none; }
+
+  .glass-saved-button {
+    border: 0;
+    background: var(--saved-button-glass-bg);
+    backdrop-filter: var(--saved-button-glass-filter);
+    -webkit-backdrop-filter: var(--saved-button-glass-filter);
+    box-shadow: var(--saved-button-glass-shadow);
+    transition: background .18s, color .18s, transform .18s, box-shadow .18s;
+  }
+  html.control-glass-svg-ok .glass-saved-button {
+    backdrop-filter: var(--saved-button-glass-svg-filter);
+    -webkit-backdrop-filter: var(--saved-button-glass-svg-filter);
+  }
+  .glass-saved-button:hover {
+    background: var(--saved-button-glass-hover-bg);
+    box-shadow: var(--saved-button-glass-hover-shadow);
+    transform: translateY(-1px);
+  }
+  .glass-saved-button:active { transform: translateY(0) scale(.96); }
+
+  .glass-floating {
+    border: 1px solid var(--glass-floating-border);
+    background: var(--glass-floating-bg);
+    /* 参考站浮层用较长模糊（其代码卡片 blur(24px)）：足够的模糊才能把背后色场
+     * 柔化成「色雾」而非可辨认的形状 —— 这是玻璃质感的关键。
+     * saturate 提升让透出的色场更鲜活；brightness 微提避免压暗后发灰。 */
+    backdrop-filter: blur(24px) saturate(1.5) brightness(1.06);
+    -webkit-backdrop-filter: blur(24px) saturate(1.5) brightness(1.06);
+    box-shadow: var(--glass-floating-shadow);
+  }
+
+  /* 通用玻璃面板（侧栏/标题栏/右侧 Now Playing）
+   *
+   * ⚠️ 厚度层用 ::before 画，而不是写进 box-shadow —— 这是必需的，不是风格选择：
+   * 侧栏/标题栏的 class 里带 Tailwind 的 `shadow-none`（它们紧贴窗口边缘，
+   * 外投影会被裁掉显脏，故有意去掉），而 `shadow-none` 会把 box-shadow 整个覆盖掉。
+   * 若厚度写在 box-shadow 上，侧栏的厚度会被静默清零（实测 box-shadow 变成
+   * 三个透明占位值），于是「所有面板统一厚度」的约定在最重要的侧栏上失效。
+   * 用伪元素画则与 box-shadow 完全解耦。
+   *
+   * 厚度构成：上 = 1px 零模糊的锐亮线（掠射反射是锐的）；
+   *          下 = 1.5px 偏移 + 1px 模糊的柔折返光（光穿透玻璃后在底缘折回，边缘是柔的）。
+   * 这个「上锐下柔」的不对称是「有厚度的材料」与「一条描边」的分界，
+   * 也是全项目玻璃材质统一的锚点 —— 新增玻璃类请复用 --glass-liquid-edge。 */
+  .glass-regular {
+    position: relative;
+    background: var(--glass-regular-bg);
+    backdrop-filter: blur(24px) saturate(1.5) brightness(1.05);
+    -webkit-backdrop-filter: blur(24px) saturate(1.5) brightness(1.05);
+  }
+  .glass-regular::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    pointer-events: none;
+    box-shadow: var(--glass-liquid-edge);
+  }
+
+  /* 贴窗口顶沿的玻璃修饰类：顶部 1px 锐亮线在窗口上沿裸露成白线
+   * （侧栏/右栏/移动抽屉从 y=0 铺满），换用只含底部折返光的厚度层。 */
+  .glass-flush-top::before {
+    box-shadow: var(--glass-liquid-edge-flush-top);
+  }
+}
+
+/* ===== 液态玻璃（Liquid Glass）材质层 =====
+ * ---------------------------------------------------------------------------
+ * 目标：做出参考图那种「有厚度、有光泽的液态玻璃」观感。
+ *
+ * ── 关于「几何折射」：已实测不可行，勿重走（重要）──
+ * 参考图最抓眼的特征是玻璃边缘把背后画面**推挤变形**（真实折射）。
+ * 本项目尝试用 `backdrop-filter: url(#filter)` + `feDisplacementMap` 实现，
+ * 实测在 Chrome 下**不可行**。原因是 backdrop-filter 的滤镜链拿不到外部图像：
+ *   · `feImage href="data:image/svg+xml,..."`        → 位移场为空，滤镜无任何效果
+ *   · `feImage href="#内联 <image>"`（其 href 为 data:） → 同样无效果
+ *   · `feImage href="blob:..."`                      → 同样无效果
+ *   · `feTurbulence`（滤镜图元自生成，不依赖图像）      → **有效**
+ * 判定方法：把「白线网格」放在玻璃背后，若位移生效网格会弯曲。
+ * 前三种情况下网格笔直不动 → 说明位移场没被读到（不是参数调小了，
+ * 且实测 band/strength/scale 改动对渲染结果**字节级无差异**）。
+ *
+ * 为什么不用 feTurbulence 顶替：玻璃的位移场是**平滑且沿边缘单调变化**的，
+ * 而湍流是随机噪声，位移后呈现大理石/水波纹，与「通透、干净」的设计语汇冲突。
+ *
+ * 结论：纯 CSS 做不出参考图的几何折射。本层改用**不依赖折射**的手段还原
+ * 「液态」观感。若将来要真正的折射，唯一可行路径是 Canvas 实时采样背景自行渲染。
+ *
+ * ── 液态玻璃的三个可落地要素（均已实测校准）──
+ * 1. **厚度**：靠顶部细亮线 + 底部柔和折返光。这是液态玻璃最关键的一条，
+ *    实测「有边缘光带」与「无边缘光带」的观感差别远大于任何模糊参数。
+ * 2. **内部色染**：玻璃会染上背后色场的色相。靠本体足够透明 + 背景色场透出实现，
+ *    不额外上色（额外上色会与 mint + 辅助蓝的双色体系打架）。
+ * 3. **形态**：大圆角是液态感的形状语言，直角会立刻退化成「卡片」。
+ *
+ * ⚠️ 刻意**不做**「转角聚焦亮斑」（四角径向渐变）：
+ * 这是参考图的真实特征，但实测在本项目的**暗背景**下会变成「四角发白的污渍」，
+ * 因为白斑落在暗底上没有可依托的亮背景，只会显脏。
+ * 参考图的转角亮斑之所以成立，是因为它背后是明亮的彩色实景照片。
+ * 若将来背景色场显著提亮，可再考虑加回。
+ */
+@layer components {
+  /* 基础液态玻璃：比 glass-floating 更透、更有厚度。
+   * 背景只留极淡的白（材质自身的散射），主要明度来自背后色场。 */
+  .glass-liquid {
+    position: relative;
+    background: var(--glass-liquid-bg);
+    border: 1px solid var(--glass-liquid-border);
+    backdrop-filter: blur(24px) saturate(1.6) brightness(1.08);
+    -webkit-backdrop-filter: blur(24px) saturate(1.6) brightness(1.08);
+    /* 外投影给「浮起」的落地感；inset 高光交给 ::before 单独画，
+     * 便于做上下不对称的厚度。 */
+    box-shadow: var(--glass-liquid-shadow);
+  }
+
+  /* 厚度层：顶部细亮线 + 底部柔和折返光。
+   * 顶部用 1px 零模糊（掠射反射是锐的）；底部用更大的模糊半径 + 负偏移，
+   * 因为光穿透玻璃后在底缘折回，边缘是柔的。这个「上锐下柔」的不对称
+   * 正是「有厚度的材料」与「一条描边」的区别。 */
+  .glass-liquid::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    pointer-events: none;
+    box-shadow: var(--glass-liquid-edge);
+  }
+
+  /* 交互态：液态玻璃被激活时边缘更亮、轻微上浮。
+   * 这是参考图 Focus 胶囊那种「灵敏反馈」的来源。 */
+  .glass-liquid.is-interactive {
+    transition: transform .22s var(--ease-mineradio), box-shadow .22s, border-color .22s;
+  }
+  .glass-liquid.is-interactive:hover {
+    transform: translateY(-1px);
+    border-color: var(--glass-liquid-border-hover);
+  }
+}
+/* ===== 表面分层（移除旧的 tile 系统，改用 Mineradio 暗色表面） ===== */
+@layer components {
+  .surface-canvas { background: var(--fc-bg); color: var(--fc-ink); }
+  .surface-paper { background: var(--fc-paper); color: var(--fc-ink); }
+  .surface-card { background: var(--surface-card-bg); color: var(--fc-ink); border: 1px solid var(--surface-card-border); }
+  .surface-tile-1 { background: var(--surface-tile-1-bg); color: var(--surface-tile-fg); border: 1px solid rgba(var(--tile-border-rgb, 255 255 255) /.075); }
+  .surface-tile-2 { background: var(--surface-tile-2-bg); color: var(--surface-tile-fg); border: 1px solid rgba(var(--tile-border-rgb, 255 255 255) /.08); }
+
+  .card-utility {
+    background: var(--surface-tile-1-bg);
+    border: 1px solid var(--surface-card-border);
+    border-radius: var(--r-lg);
+    backdrop-filter: blur(12px) saturate(1.10);
+    -webkit-backdrop-filter: blur(12px) saturate(1.10);
+    box-shadow: var(--card-utility-shadow);
+    transition: transform .22s var(--ease-mineradio), border-color .22s, box-shadow .22s;
+  }
+  .card-utility:hover {
+    transform: translateY(-3px);
+    border-color: rgb(var(--tw-white) / .16);
+    box-shadow: var(--card-utility-hover-shadow);
+  }
+
+  /* 封面是卡片的主角：材质与位移只发生在媒体区，不让整张卡片发飘。 */
+  .media-card { overflow: hidden; }
+  .media-card:hover { transform: none; }
+  .media-card-cover { isolation: isolate; }
+  .media-card-image {
+    transition: transform .35s var(--ease-mineradio), opacity .2s var(--ease-mineradio);
+  }
+  .media-card-play {
+    position: absolute;
+    right: 10px;
+    bottom: 10px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 36px;
+    height: 36px;
+    border-radius: 50%;
+    color: #030608;
+    background: var(--fc-accent);
+    box-shadow: 0 6px 18px rgba(0,0,0,.28), inset 0 1px 0 rgba(255,255,255,.3);
+    opacity: 0;
+    transform: translateY(5px);
+    transition: opacity .2s, transform .25s var(--ease-mineradio);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .media-card:hover .media-card-image { transform: scale(1.035); }
+    .media-card:hover .media-card-play,
+    .media-card:focus-within .media-card-play { opacity: 1; transform: translateY(0); }
+  }
+  @media (hover: none), (pointer: coarse) {
+    .media-card-play { display: none; }
+  }
+  .card-affordance {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 30px;
+    height: 30px;
+    border-radius: 50%;
+    color: rgb(var(--tw-white) / .78);
+    background: rgba(12,18,24,.68);
+    border: 1px solid rgba(255,255,255,.14);
+    box-shadow: 0 4px 16px rgba(0,0,0,.16);
+    opacity: 0;
+    transform: translateY(4px);
+    transition: opacity .2s, transform .25s var(--ease-mineradio), color .2s;
+  }
+  /* 卡片上的「播放」浮层：鼠标悬停或键盘焦点落进卡片时浮出。
+   * 用 `:focus-within`（Chrome 60+）而不是 `:focus-visible`（86+）——车机老 WebView
+   * 不认后者，整条规则会被丢弃，卡片永远不显播放键（同类事故见焦点环那条注释）。 */
+  .group:hover .card-affordance,
+  .group:focus-within .card-affordance { opacity: 1; transform: translateY(0); }
+  .playlist-card .media-card-image { transition: transform .35s var(--ease-mineradio); }
+  .playlist-card:hover .media-card-image { transform: scale(1.035); }
+  .now-playing-cover { box-shadow: 0 16px 36px rgba(0,0,0,.22), 0 0 0 1px rgb(var(--tw-white) / .08); }
+
+  /* 实色列表卡片：与 card-utility 同观感但无 backdrop-filter——
+   * 背景渐变本身已近不透明（.66/.76），blur 折射收益极小，
+   * 而大面积 backdrop-filter 在滚动时逐帧重采样是详情页卡顿主因 */
+  .card-solid {
+    background: var(--surface-tile-1-bg);
+    border: 1px solid var(--surface-card-border);
+    border-radius: var(--r-lg);
+    box-shadow: var(--card-utility-shadow);
+  }
+
+  /* 可点列表卡片的悬停：与 .card-utility 同一档上浮 + 描边提亮。
+   * 刻意不写进 .card-solid——它同样包裹详情页里不可点的静态内容块，
+   * 给那些块加上浮会暗示错误的可交互性。无 backdrop-filter，滚动时不重采样。 */
+  .card-tappable {
+    transition: transform .22s var(--ease-mineradio), background-color .22s, border-color .22s, box-shadow .22s;
+  }
+  .card-tappable:hover {
+    transform: translateY(-3px);
+    border-color: rgb(var(--tw-white) / .16);
+    box-shadow: var(--card-utility-hover-shadow);
+  }
+
+  /* 静态列表卡片：与 card-utility 同材质，但 hover 不上浮——
+   * 用于包裹多行列表（搜索结果等），避免鼠标悬停任一行时整个列表位移 */
+  .card-list {
+    background: var(--surface-tile-1-bg);
+    border: 1px solid var(--surface-card-border);
+    border-radius: var(--r-lg);
+    backdrop-filter: blur(12px) saturate(1.10);
+    -webkit-backdrop-filter: blur(12px) saturate(1.10);
+    box-shadow: var(--card-utility-shadow);
+  }
+
+  /* ===== 卡片内嵌元素：行 / 控件 / 信息块 =====
+   * 卡片内部再给每个元素画一圈描边，等于「卡里再套一张卡」：描边比卡片底亮 8%，
+   * 一屏出现四五处就把层级拉平了，视觉上就是一堆格格不入的框。
+   * 这里的规则 —— **块感交给极弱表面叠色，可交互性交给 hover / focus 的状态变化**，
+   * 边框只在它能表达「这里能输入 / 这里被聚焦 / 这里已展开」时才出现。
+   * 颜色一律走 token：浅色主题下 --tw-white 自动翻转为深墨，两套主题共用一套值。 */
+  .inset-field {
+    background: rgb(var(--tw-white) / .05);
+    border: 1px solid transparent;
+    border-radius: var(--r-ds-input);
+    transition: background .18s var(--ease-mineradio), border-color .18s var(--ease-mineradio);
+  }
+  .inset-field:hover {
+    background: rgb(var(--tw-white) / .07);
+    border-color: rgb(var(--tw-white) / .10);
+  }
+  /* 聚焦态：只提亮表面 + 一层极弱中性描边，**不染 mint**。
+   * 焦点不用品牌色是设计决定：mint 只表示「选中 / 正在播放 / 主行动」，
+   * 聚焦只是短暂的操作位置提示，染成主色会与选中态混淆，也是对 mint 的过度消费。
+   * 展开态（[data-state=open]）另算——它表达「这个下拉现在是开着的」，属于选中语义，
+   * 保留 mint 描边。
+   * ⚠️ 只写 `:focus`，不写 `:focus-visible`：车机老 WebView（Chrome 84–87）不认后者，
+   * 写进同一个选择器列表会让**整条**聚焦反馈静默失效（同一类事故见焦点环那条注释）。 */
+  .inset-field:focus {
+    background: rgb(var(--tw-white) / .08);
+    border-color: rgb(var(--tw-white) / .18);
+    outline: none;
+  }
+  .inset-field[data-state='open'] {
+    background: rgb(var(--tw-white) / .07);
+    border-color: rgb(var(--tw-mint) / .45);
+    outline: none;
+  }
+  /* 校验失败：只在出错时显形 */
+  .inset-field.is-invalid { border-color: rgb(var(--tw-coral) / .55); }
+
+  /* ===== 多选框（加密音频批量替换的列表选择）=====
+   * 原生 `<input type=checkbox>` 的勾选色由 `accent-color` 决定（Chrome 93+），
+   * 车机老 WebView（84–87）不认这个属性，会落成系统默认的蓝。
+   * 所以不写 `accent-mint` 这类 Tailwind 工具类，而是：
+   *   1. 显式给尺寸与 cursor —— 列表行里的复选框必须可点得出面积；
+   *   2. `accent-color` 只作为**现代引擎上的着色**，老引擎退回默认色即可
+   *      （功能完全不受影响，只是少了品牌青）；
+   *   3. 聚焦环只写 `:focus`（理由同 .inset-field：`:focus-visible` 会拖垮整条规则）。 */
+  .enc-check {
+    width: 14px;
+    height: 14px;
+    cursor: pointer;
+    accent-color: rgb(var(--tw-mint));
+  }
+  .enc-check:focus {
+    outline: 1px solid rgb(var(--tw-mint) / .55);
+    outline-offset: 1px;
+  }
+  .enc-check:disabled { cursor: default; }
+
+  /* 浅色主题下白描边翻转为深墨，同一档 alpha 在浅底上偏淡，提一档
+   * （同样只写 `:focus`，理由见上一条） */
+  html:not(.dark) .inset-field:focus { border-color: rgb(var(--tw-white) / .26); }
+  html:not(.dark) .inset-field[data-state='open'] { border-color: rgb(var(--tw-mint) / .70); }
+
+  /* 浮层（弹窗 / 下拉）里的控件再厚一档：卡片内可以极轻，
+   * 但浮层自带多层玻璃与高光，控件的填充不够就辨不出「这里能输入」。 */
+  .glass-liquid .inset-field { background: rgb(var(--tw-white) / .07); }
+  .glass-liquid .inset-field:hover,
+  .glass-liquid .inset-field:focus { background: rgb(var(--tw-white) / .09); }
+
+  /* 内嵌行：列表项 / 带操作的行。静止时完全透明，hover 才浮出一层弱底。
+   * 行与行之间靠间隙区分，不画分隔线（间距优先于分割线）。
+   * 透明边框只为与 .inset-field 保持同等盒模型，不参与视觉。 */
+  .inset-row {
+    border: 1px solid transparent;
+    border-radius: var(--r-ds-input);
+    transition: background .18s var(--ease-mineradio);
+  }
+  .inset-row:hover { background: rgb(var(--tw-white) / .04); }
+
+  /* 内嵌信息块：只读数据（路径 / 占用 / 状态提示）。保留块感但不带交互态——
+   * 它不可点，hover 提亮会给出错误的可点暗示。 */
+  .inset-note {
+    background: rgb(var(--tw-white) / .04);
+    border: 1px solid transparent;
+    border-radius: var(--r-ds-input);
+  }
+
+  .product-shadow { filter: drop-shadow(0 5px 30px rgba(0,0,0,0.22)); }
+
+  /* 按钮 — Mineradio 玻璃风格
+   * ⚠️ 前景色刻意**硬编码**为深墨 #030608，不用 rgb(var(--tw-mint-fg))：
+   * DS 的 mint 两套主题都是亮色/中亮色（深色 #00F5D4、浅色 #009C88），
+   * 深墨字在两者上都达标（14.53:1 / 5.91:1）；而 --tw-mint-fg 是为
+   * **Tailwind 的 bg-mint** 设计的、浅色下会翻成白字（在白字 on #009C88
+   * 只有 3.44:1，**会退化**）。两处 mint 底色的前景需求相反，故不共用变量。 */
+  .btn-primary {
+    background: var(--fc-accent);
+    color: #030608;
+    border-radius: var(--r-pill);
+    font-family: var(--font-sans);
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: 0.1px;
+    padding: 8px 18px;
+    border: none;
+    cursor: pointer;
+    transition: transform .18s var(--ease-mineradio), background .18s, box-shadow .18s;
+    box-shadow: 0 6px 18px rgba(var(--fc-accent-rgb),.18), inset 0 1px 0 rgba(255,255,255,.20);
+  }
+  .btn-primary:hover { background: var(--fc-accent-hov); transform: translateY(-1px); box-shadow: 0 8px 24px rgba(var(--fc-accent-rgb),.26), inset 0 1px 0 rgba(255,255,255,.24); }
+  .btn-primary:active { transform: scale(.96); }
+
+  .btn-secondary {
+    background: transparent;
+    color: var(--fc-accent);
+    border: 1px solid rgba(0,245,212,.34);
+    border-radius: var(--r-pill);
+    font-size: 13px;
+    font-weight: 600;
+    padding: 7px 16px;
+    cursor: pointer;
+    transition: all .18s var(--ease-mineradio);
+  }
+  .btn-secondary:hover { background: rgba(0,245,212,.08); border-color: rgba(0,245,212,.50); }
+
+  .btn-pearl {
+    background: var(--saved-button-glass-bg);
+    backdrop-filter: var(--saved-button-glass-filter);
+    -webkit-backdrop-filter: var(--saved-button-glass-filter);
+    color: var(--btn-pearl-color);
+    border: 0;
+    border-radius: var(--r-ds-media);
+    box-shadow: var(--saved-button-glass-shadow);
+    padding: 7px 14px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all .18s var(--ease-mineradio);
+  }
+  .btn-pearl:hover { background: var(--saved-button-glass-hover-bg); box-shadow: var(--saved-button-glass-hover-shadow); transform: translateY(-1px); }
+
+  /* ===== 统一控件规范（按钮 / 图标按钮 / 分段控件 / 胶囊） =====
+   * 高度只有三档：xs 28px、md 36px、lg 44px；方形控件圆角统一 8px。
+   * 所有页面控件必须复用下列语义类，不再各写 h-7/h-8/h-9/h-10/h-11 + 各种圆角。 */
+  .btn-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    flex-shrink: 0;
+    background: transparent;
+    color: var(--btn-icon-color);
+    border: 0;
+    border-radius: var(--r-ds-sm);
+    cursor: pointer;
+    transition: color .18s, background .18s, transform .18s, text-shadow .18s, box-shadow .18s;
+  }
+  .btn-icon:hover { color: var(--btn-icon-hover-color); background: var(--btn-icon-hover-bg); transform: translateY(-1px); text-shadow: 0 0 10px rgb(var(--tw-mint) / .12); box-shadow: inset 0 1px 0 rgb(var(--tw-white) / .045); }
+  .btn-icon:active { transform: translateY(0) scale(.96); }
+  /* 选中/激活态（视图切换、队列开关等） */
+  .btn-icon.is-on { color: rgb(var(--tw-mint)); background: rgb(var(--tw-mint) / .10); }
+
+  /* 搜索入口框：带固定长度的伪输入框（点击唤起全局搜索浮层），
+   * 高度对齐 md 档 36px（比工具栏图标按钮大一档，突出主入口），min-width 撑出输入框比例。
+   * hover 反馈与 btn-icon 一致。 */
+  .search-entry {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    height: 36px;
+    min-width: 120px;
+    padding: 0 14px;
+    flex-shrink: 0;
+    background: rgb(var(--tw-white) / .055);
+    border: 1px solid rgb(var(--tw-white) / .09);
+    border-radius: var(--r-ds-input);
+    color: var(--btn-icon-color);
+    cursor: pointer;
+    transition: color .18s, background .18s, border-color .18s, transform .18s;
+  }
+  .search-entry:hover { color: var(--btn-icon-hover-color); background: var(--btn-icon-hover-bg); border-color: rgb(var(--tw-white) / .16); transform: translateY(-1px); }
+  .search-entry:active { transform: translateY(0) scale(.97); }
+  /* 图标与占位文字尺寸写在这里而不是组件里的 Tailwind 类：
+   * 组件里写 `h-4 w-4` / `text-[13px]` 落在 utilities 层，会把 .search-entry-compact
+   * 那一档的字号/图标一起钉死成 md 档规格（compact 是 44px 高的大档，配 13px 字
+   * 就是「框大了字没大」，正是「有点小」的第三个来源）。 */
+  .search-entry-icon { width: 16px; height: 16px; color: rgb(var(--tw-white) / .55); transition: color .18s; }
+  /* 占位文案必须自己让位：label 是 flex item，默认 `min-width: auto` 会按内容撑开，
+   * 框被压窄时文字直接顶到圆角外；给 0 + 裁剪后最坏也只是把文案截短，不会溢出框体。 */
+  .search-entry-label { font-size: 13px; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  /* 快捷键键帽：文案只填满入口左半，胶囊右半会空出一大片（353px 的框文字只到
+   * ~40%），所以右端放一块键帽把构图支住 —— 顺带把「这个框能按快捷键唤起」讲出来。
+   * 形体对齐浮层里 <kbd> Esc 那枚（小一号）：11px、圆角、极淡底 + 极淡描边。
+   * 高度 22 / 内边距 6 比那枚更薄：它贴在 44px 胶囊里，24px 的键帽会把上下留白压到 10px。
+   * 全部走 --tw-white 的 alpha，两套主题通用（浅色主题下 --tw-white 是墨色）。 */
+  .search-entry-kbd {
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+    margin-left: auto;
+    height: 22px;
+    padding: 0 6px;
+    border: 1px solid rgb(var(--tw-white) / .07);
+    border-radius: 7px;
+    background: rgb(var(--tw-white) / .045);
+    /* 键帽文字 /42 → /65：它落在**页面底**上——深色主题下是全套配色里最暗的一档
+     * （#08090C），浅色主题下是最亮的一档（#FAFAFA），两个方向上 /42 都只有 ~4:1，
+     * 是全站唯一跌破 AA 4.5 的文字，偏偏每屏都能看到。
+     * /65 实测：深色 8.2:1、浅色 5.2:1，两套主题都达标，且仍明显弱于占位文案（/78）。 */
+    color: rgb(var(--tw-white) / .65);
+    /* kbd 的 UA 默认是 monospace：等宽字体在 11px 下字距过松（「C t r l K」），
+     * 摆在中文字号旁像另一套排版。键帽跟正文同字体，只靠描边和底表达「可按键」。 */
+    font-family: inherit;
+    font-size: 11px;
+    line-height: 1;
+    white-space: nowrap;
+  }
+  .search-entry:hover .search-entry-icon { color: rgb(var(--tw-white) / .80); }
+
+  /* 顶栏工具带里的入口形态：高度取 DS 的 lg 档 44px（与主播放按钮同档）。
+   * 尺寸一律在这里管，调用方不再写 Tailwind 尺寸类：utilities 层会压过本层，
+   * 窄窗那道压缩态就收不成图标钮（见下方小屏媒体查询）。
+   *
+   * 宽度**自适应**：--top-search-w 由 App 按带子实测可用宽度算出
+   * （`clamp(264, 带子宽 × .5, 560)`，见 App 的 TOP_SEARCH_* / topSearchWidth），
+   * 这里只留 560 作兜底（变量未注入的场合）。半条带子 + 上限 560：它要与右端的
+   * 更新胶囊分列两端、中间留出刻意的空白，而不是缩成一枚飘在标题左上角的小胶囊。
+   *
+   * 为什么不是「小档」也不是「与窗口按钮齐平」：
+   * 与 30px 的原生窗口按钮逐像素拉平过，代价是入口在窗口顶栏里又小又扁 ——
+   * 窗口按钮是原生资产区（各平台自带档位），不该绑架内容区入口的尺寸档。
+   * 现在带高 68px（--titleband-h）、入口 44px 居中，上下各留 12px：
+   * 既离开窗口上沿，又撑得起这块面积。 */
+  .search-entry-compact {
+    height: 44px;
+    width: var(--top-search-w, 560px);
+    min-width: 0;
+    /* 半条带子宽（≥420 常见）时内边距给足，像一条真输入框；窄档由下方媒体查询
+     * 与 App 的 clamp 下限兜住，不会把文案挤掉 */
+    padding: 0 18px;
+    gap: 12px;
+  }
+  /* 顶栏入口的材质：**中性半透明胶囊**。
+   * 它是 chrome 的一部分，不是页面内容：站在这条带子上要与侧栏玻璃、播放条玻璃
+   * 同族，只比背景亮/暗一档 + 一枚发丝描边示意边界，**不给外投影**。
+   * 试过的两种反面做法：
+   * - 白 .86→.66 渐变 + 外投影：浅色主题下是整屏最亮的一块并带阴影，读起来像
+   *   「贴纸」，视觉分量压过了页面里的主按钮（导入音乐）；
+   * - 深色主题的死黑井（rgba(4,8,16,.26)）叠在 #08090C 画布上，等于把背景再刷
+   *   深一层，框体只剩一圈描边，看不出「这里可以输入」。
+   * 圆角走 --r-ds-pill（DS 把搜索框列进胶囊档），体量靠 44px 高度与占位文案立住。 */
+  .search-entry.glass-control {
+    border-radius: var(--r-ds-pill);
+    background: rgb(var(--tw-white) / .05);
+    border-color: rgb(var(--tw-white) / .085);
+    box-shadow: none;
+    backdrop-filter: blur(18px) saturate(1.2);
+    -webkit-backdrop-filter: blur(18px) saturate(1.2);
+    color: rgb(var(--tw-white) / .72);
+  }
+  /* 浅色主题不能用同一档白 alpha：浅底上的白色半透明几乎不可见，改用白玻璃凸起
+   * （比画布亮一档）+ 中性墨色描边，与 --glass-regular-bg 同族。 */
+  html:not(.dark) .search-entry.glass-control {
+    background: rgba(255, 255, 255, .55);
+    border-color: rgba(20, 40, 70, .055);
+    box-shadow: none;
+    /* 浅色主题下 --tw-white 是墨色 23,25,29：`.72` 压在 #EBEEF2 上只有 ~4.7:1，
+     * 比全站正文（`.88`）明显更淡，占位文案读着像禁用态。提到 `.84` 与正文同档。 */
+    color: rgb(var(--tw-white) / .84);
+  }
+  .search-entry.glass-control:hover {
+    background: rgb(var(--tw-white) / .08);
+    border-color: rgb(var(--tw-white) / .16);
+    color: rgb(var(--tw-white) / .92);
+  }
+  html:not(.dark) .search-entry.glass-control:hover {
+    background: rgba(255, 255, 255, .70);
+    border-color: rgba(20, 40, 70, .10);
+  }
+  /* 大档规格：44px 的框要配比 md 档（13px/16px）大一档的字与图标才立得住，
+   * 直接用 md 档规格会显得「框撑大了、内容还是小的」。 */
+  .search-entry-compact .search-entry-label { font-size: 14.5px; }
+  .search-entry-compact .search-entry-icon { width: 17px; height: 17px; }
+
+  /* 图标钮态：窄窗里侧栏 + 右端控件把带子挤得放不下一条搜索栏时，由 App 判定
+   * （`topSearchCollapsed`，判据是量出来的可用宽度 < 200px）并挂上本类。
+   * 位置与形态跟手机档那道媒体查询一致（44×44 圆形，只留放大镜），
+   * 理由也一样：一个 61px 的畸形胶囊既读不出「能打字」，又会压到右侧控件。
+   * 与媒体查询是两条独立判据——窗口可以很宽但右端被更新胶囊占满，
+   * 也可以很窄却没有更新提示；所以按实测宽度判，不按断点判。 */
+  .search-entry-compact.is-icon-only {
+    width: 44px;
+    padding: 0;
+    gap: 0;
+    justify-content: center;
+  }
+  .search-entry-compact.is-icon-only .search-entry-label,
+  .search-entry-compact.is-icon-only .search-entry-kbd { display: none; }
+
+  /* 小屏（<640px，手机）压缩态：手机内容列仅约 358px，保留 120px 硬性 min-width
+   * 会把同行页面大标题挤成 0 宽（标题文字消失）、工具栏整体溢出屏幕右缘。
+   * 小屏撤掉 min-width 与横向 padding、隐藏「搜索」文字只留放大镜，
+   * 退化为与 btn-icon 同尺寸的 36x36 方形图标按钮。 */
+  @media (max-width: 639px) {
+    .search-entry {
+      min-width: 0;
+      width: 36px;
+      padding: 0;
+      gap: 0;
+      justify-content: center;
+    }
+    .search-entry .search-entry-label { display: none; }
+    /* 键帽一起收掉：图标钮里只有一个放大镜，塞「Ctrl K」会把 44px 的方钮撑成胶囊。
+     * 手机上本来也没有物理 Ctrl 键。 */
+    .search-entry .search-entry-kbd { display: none; }
+    /* 顶栏工具带里的形态在窄窗下收成方形图标钮，尺寸取 44×44（触控最小可点尺寸），
+     * 而不是只收宽度 —— 只收宽度会得到 36×44 的竖长条，图标钮没有这种比例。
+     * （窄窗 + 宽档并非不可能：判据是「宽 ≥1024 或宽高都 ≥520」，
+     * 桌面窗口被拖到 600px 宽时就是这一档。） */
+    .search-entry-compact {
+      width: 44px;
+      padding: 0;
+      gap: 0;
+      justify-content: center;
+    }
+  }
+
+  /* 分段控件容器：标签栏 / 视图切换 */
+  .segmented {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 2px;
+    /* flex 列容器默认 stretch 会把 inline-flex 拉满整行，锁定为内容宽度 */
+    width: fit-content;
+    border-radius: var(--r-ds-input);
+    border: 1px solid rgb(var(--tw-white) / .06);
+    background: rgb(var(--tw-white) / .04);
+  }
+  /* 分段项：文字项默认 px 14；图标项加 w-7 px-0 覆盖即可 */
+  .segmented-item {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 28px;
+    flex-shrink: 0;
+    border-radius: var(--r-ds-sm);
+    padding: 0 14px;
+    font-size: 13px;
+    line-height: 1;
+    color: rgb(var(--tw-white) / .6);
+    transition: color .18s var(--ease-mineradio), background .18s var(--ease-mineradio);
+  }
+  .segmented-item:hover { color: rgb(var(--tw-white)); background: rgb(var(--tw-white) / .05); }
+  .segmented-item.is-on { background: rgb(var(--tw-mint)); color: rgb(var(--tw-mint-fg)); font-weight: 600; }
+
+  /* 导航选中：位置锚点 + 弱品牌底色，不靠整块高亮。 */
+  .nav-link-active {
+    box-shadow: inset 0 1px 0 rgb(var(--tw-white) / .035);
+  }
+  .nav-link-active::before {
+    content: '';
+    position: absolute;
+    left: -9px;
+    top: 11px;
+    width: 3px;
+    height: 18px;
+    border-radius: 0 3px 3px 0;
+    background: var(--fc-accent);
+  }
+  .player-console {
+    border: 1px solid rgb(var(--tw-white) / .12);
+    background: var(--player-console-bg);
+  }
+
+  /* 主播放按钮（移动端迷你条 44px / 全屏页 64px 共用）
+   *
+   * 纯色填充的大圆在暗底上是一块「平板」，与项目其余玻璃/光感材质不在同一语汇。
+   * 这里叠一层左上→右下的白高光让圆面有球面受光（只加 background-image，
+   * 与 bg-mint 的 background-color 叠加，互不覆盖）。
+   * 收边的 1px 内描边写在组件侧的 box-shadow 里，不在这里 —— shadow-* 工具类
+   * 会整体覆盖 box-shadow 属性，两处都写会静默丢掉一个。
+   * 不引入第二色相、不做外发光：都试过，在暗底上只会显脏。 */
+  .play-fab {
+    background-image: linear-gradient(158deg, rgba(255,255,255,.24) 0%, rgba(255,255,255,0) 48%);
+  }
+
+  /* 手机端页面工具栏：三种控件高度对齐
+   *
+   * 三档控件在桌面各有语义（search-entry 36 主入口 / segmented 32 分段 /
+   * btn-icon 28 次级），但并排出现在 390px 宽的手机上会露出 36 / 34 / 28
+   * 三种高度，标题右侧整列参差；28px 的触控目标也远低于可点范围。
+   *
+   * 只收紧工具栏，不动全站 .btn-icon：PlayerBar / QueueView / Toast 的尺寸
+   * 由各自场景决定，改全局会连带位移。断点沿用本项目既有的手机断点 639px
+   * （见上方 .search-entry 的小屏压缩态）。 */
+  @media (max-width: 639px) {
+    .page-toolbar { gap: 6px; }
+    .page-toolbar .btn-icon { width: 36px; height: 36px; padding: 0; }
+    /* 分段项：item 30 + 容器内边距 4 + 边框 2 = 36px，与工具栏其余控件同网格。
+       宽度只锁图标型（原 w-7），文字型（歌曲/专辑/艺术家）宽度由 padding 撑开 */
+    .segmented-item { height: 30px; }
+    .page-toolbar .segmented-item { width: 30px; }
+  }
+
+  /* 开关（role="switch"）：轨道 + 滑块，一处定义，全站同款
+   *
+   * 滑块**不能**用 bg-white：--tw-white 在浅色主题翻成深墨（23 25 29），
+   * 开态的薄荷轨道上会挂一颗黑珠子，读起来像「深色主题漏进来」。
+   * 滑块两套主题都是白珠（轨道本身就是深浅对比的来源）；
+   * 轨道颜色只由 aria-checked 决定，组件侧不再各写一遍 bg-mint / bg-white/[0.12]。 */
+  .switch {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+    height: 20px;
+    width: 36px;
+    border-radius: 9999px;
+    background: rgb(var(--tw-white) / .12);
+    transition: background-color .2s var(--ease-mineradio);
+  }
+  .switch[aria-checked='true'] { background: rgb(var(--tw-mint)); }
+  .switch-thumb {
+    display: inline-block;
+    height: 14px;
+    width: 14px;
+    border-radius: 9999px;
+    background: #fff;
+    box-shadow: 0 1px 2px rgba(0,0,0,.28);
+    transform: translateX(4px);
+    transition: transform .2s var(--ease-mineradio);
+  }
+  .switch[aria-checked='true'] .switch-thumb { transform: translateX(18px); }
+  /* 浅色主题的关闭态轨道：12% 深墨在白卡片上偏淡，开关边界几乎看不见，
+   * 提到 16% 才能读成「一个可点的轨道」；开态轨道（mint）不动。 */
+  html:not(.dark) .switch:not([aria-checked='true']) { background: rgba(23,25,29,.16); }
+
+  /* 胶囊按钮：三档高度，颜色由 pill-mint / pill-soft 等修饰类决定 */
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: .5rem;
+    border-radius: 9999px;
+    font-weight: 600;
+    white-space: nowrap;
+    line-height: 1;
+    transition: background .18s var(--ease-mineradio), color .18s var(--ease-mineradio), transform .18s var(--ease-mineradio), box-shadow .18s var(--ease-mineradio), filter .18s var(--ease-mineradio);
+  }
+  .pill-sm { height: 28px; padding: 0 14px; font-size: 12px; }
+  .pill-md { height: 36px; padding: 0 16px; font-size: 13px; }
+  .pill-lg { height: 44px; padding: 0 24px; font-size: 14px; }
+  .pill-mint {
+    background: rgb(var(--tw-mint));
+    color: rgb(var(--tw-mint-fg));
+    box-shadow: 0 10px 30px rgba(0, 245, 212, .18), inset 0 1px 0 rgba(255, 255, 255, .20);
+  }
+  .pill-mint:hover { background: var(--fc-accent-hov); transform: translateY(-1px); }
+  .pill-mint:active { transform: scale(.96); }
+  .pill-soft {
+    background: rgb(var(--tw-white) / .05);
+    color: rgb(var(--tw-white) / .8);
+    border: 1px solid rgb(var(--tw-white) / .10);
+  }
+  .pill-soft:hover { background: rgb(var(--tw-white) / .09); border-color: rgb(var(--tw-white) / .16); transform: translateY(-1px); }
+  .pill-soft:active { transform: scale(.96); }
+
+  /* 选项组选中态（**不是**行动按钮）。
+   *
+   * 为什么不能直接用 pill-mint：mint 实心的语义是「这是本屏该按的那个按钮」。
+   * 设置页一屏里同时有主题 / 语言 / 音频焦点 / 音质四组选项，每组各有一个选中项，
+   * 四块实心 mint 并在同一列（实测占屏 5.5%），色相总量压过页头的字号，
+   * 眼睛第一落点是那四块绿而不是「设置」这个标题——层级被色相顶翻了。
+   * design-system.md §4.1 的判定是：一屏 mint 超过一个小按钮的面积就是过度使用。
+   *
+   * 选中态改走「色相只在 1px 描边 + 文字上」：描边是结构（告诉你在哪一档），
+   * 填充是强度（告诉你可以按）。选项组只需要前者。面积从 ~3000px² 降到 ~200px²，
+   * 且与侧栏选中态（低透底 + mint 竖条）保持同一种「弱色相」语汇。
+   * 前景用 mint 而非白：深色下 #00F5D4 在 4% 白底上 ≈ 12:1，浅色下 #009C88 ≈ 3.2:1
+   * —— 浅色时降级为「mint 描边 + 常规正文色」，见下方的浅色覆盖。 */
+  .pill-choice {
+    background: rgb(var(--tw-mint) / .10);
+    color: rgb(var(--tw-mint));
+    border: 1px solid rgb(var(--tw-mint) / .42);
+  }
+  .pill-choice:hover { background: rgb(var(--tw-mint) / .15); border-color: rgb(var(--tw-mint) / .58); }
+  .pill-choice:active { transform: scale(.96); }
+  /* 浅色主题：#009C88 作文字 only 3.2:1，降为中性正文色，色相只留描边 */
+  html:not(.dark) .pill-choice {
+    background: rgba(0, 156, 136, .10);
+    color: rgb(var(--tw-white) / .92);
+    border-color: rgba(0, 156, 136, .46);
+  }
+
+  .link { color: var(--fc-accent); text-decoration: none; transition: opacity .2s; }
+  .link:hover { text-shadow: 0 0 14px rgb(var(--tw-mint) / .20); }
+
+  .hairline { border-color: var(--surface-card-border); }
+
+  .titlebar-drag { -webkit-app-region: drag; app-region: drag; }
+  .titlebar-no-drag { -webkit-app-region: no-drag; app-region: no-drag; }
+
+  .scrollbar-hide { -ms-overflow-style: none; scrollbar-width: none; }
+  .scrollbar-hide::-webkit-scrollbar { display: none; }
+  .scrollbar-thin { scrollbar-width: thin; scrollbar-color: var(--scrollbar-thumb) transparent; }
+  .scrollbar-thin::-webkit-scrollbar { width: 3px; height: 3px; }
+  .scrollbar-thin::-webkit-scrollbar-track { background: transparent; margin: 6px 0; }
+  .scrollbar-thin::-webkit-scrollbar-thumb { background: var(--scrollbar-thumb); border-radius: 3px; }
+  .scrollbar-thin::-webkit-scrollbar-thumb:hover { background: var(--scrollbar-thumb-hover); }
+  .scrollbar-thin::-webkit-scrollbar-corner { background: transparent; }
+}
+
+/*
+ * 触屏平台的滚动条抑制（**按输入能力判定，不用宽度媒体查询近似**）。
+ *
+ * 问题：`.scrollbar-thin` 的 3px 自绘条是为桌面鼠标准备的常驻可见滚动条，
+ * 它隐含两个只在指针设备上成立的假设，到手机上全部落空：
+ *   1. 常驻可见 —— 条子长期悬在列表右缘，压住「时长」列的末位数字（实机截图：
+ *      WebView 里哪怕没人碰屏幕它也一直画着）；
+ *   2. 方向只管竖 —— 该规则只声明了 `width`，横轴与滚动条拐角继承 Chromium 的
+ *      ~15px 默认尺寸，横向容器（如移动端文件夹选择器的路径面包屑）就会浮出
+ *      一条又粗又长的横条。
+ *   触屏本就有系统自带的滚动指示器（Android 的 scrollbar-fade、iOS 的水下压条），
+ *   自带淡出，网页再画一条纯属重复。
+ *
+ * 判据取 `(hover: none) and (pointer: coarse)` 而非 `max-width: 1023px`：
+ * 宽度描述的是布局宽度，这里要判的是「此刻是否用触摸操作」，两者不等价
+ * （窄窗口的桌面、配鼠标的平板都会被宽度判据判错）。
+ *
+ * 只抑制 `.scrollbar-thin`（全站唯一的滚动条来源），`scrollbar-hide` 本就隐藏。
+ * 横条也在触屏一并关掉：它的常态是一条错向的粗横条，而「这里能横滚」的提示
+ * 由内容被右缘裁断本身承担，触屏用户一划即知，不需要一条常驻的条来告知。
+ * 桌面与 dev 浏览器（`pointer: fine`）不受影响，条宽仍照旧可调。
+ *
+ * 本层**不放进 `@layer components`**：Tailwind 的 utilities 排在 components 之后，
+ * 写进 components 的话，任何带 scrollbar 工具类的元素都会把这条抑制覆盖回去。
+ */
+@media (hover: none) and (pointer: coarse) {
+  .scrollbar-thin { scrollbar-width: none; }
+  .scrollbar-thin::-webkit-scrollbar {
+    width: 0;
+    height: 0;
+  }
+  .scrollbar-thin::-webkit-scrollbar-thumb,
+  .scrollbar-thin::-webkit-scrollbar-track { background: transparent; }
+  .scrollbar-thin::-webkit-scrollbar-corner { background: transparent; }
+}
+
+/* ===== Range Slider — Mineradio 深色风格 ===== */
+input[type='range'] {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+  width: 100%;
+  height: 12px;
+}
+input[type='range']::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--track-fill);
+}
+input[type='range']::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 34% 28%, #fff 0, #fff 28%, rgba(194,235,255,.86) 74%);
+  box-shadow: 0 0 0 1px rgba(255,255,255,.34), 0 0 12px rgba(178,229,255,.28);
+  margin-top: -2px;
+  opacity: 0;
+  transform: scale(.72);
+  transition: opacity .16s var(--ease-mineradio), transform .16s var(--ease-mineradio);
+}
+input[type='range']:hover::-webkit-slider-thumb,
+input[type='range']:active::-webkit-slider-thumb {
+  opacity: 1;
+  transform: scale(1);
+}
+
+/* ===== 进度条 seek-bar：薄荷渐变填充 + 播放头渐变高光 =====
+ * 桌面 PlayerBar 与移动端全屏播放页共用；--seek 变量传入已播放百分比。
+ * 无独立圆点滑块：播放位置由填充末端的一抹柔白高光（radial 被 5px 轨道
+ * 裁成横向光斑）表达，静止淡、hover/拖拽亮；--tip 经 @property 注册为
+ * 可动画数值，亮度过渡平滑。
+ * 选择器需带上 input[type='range'] 前缀，特异性高于上方全局 range 规则 */
+@property --tip {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 0.35;
+}
+input[type='range'].seek-bar {
+  height: 24px;
+  background: transparent;
+  transition: --tip 0.18s var(--ease-mineradio);
+}
+input[type='range'].seek-bar:hover,
+input[type='range'].seek-bar:active {
+  --tip: 0.8;
+}
+input[type='range'].seek-bar::-webkit-slider-runnable-track {
+  height: 5px;
+  border-radius: 999px;
+  background:
+    radial-gradient(
+      circle 12px at var(--seek, 0%) 50%,
+      rgba(255, 255, 255, var(--tip)) 0%,
+      transparent 100%
+    ),
+    linear-gradient(
+      to right,
+      rgb(var(--tw-mint) / 0.30) 0%,
+      rgb(var(--tw-mint) / 0.95) var(--seek, 0%),
+      var(--track-fill) var(--seek, 0%)
+    );
+}
+/* 滑块仅作拖拽命中区，视觉完全透明 */
+input[type='range'].seek-bar::-webkit-slider-thumb {
+  width: 12px;
+  height: 12px;
+  margin-top: -3.5px;
+  opacity: 0;
+  background: transparent;
+  box-shadow: none;
+}
+/* 移动端加大版：32px 触控高度 + 更粗轨道 + **按下才显形的抓取点**
+ *
+ * 静止态与桌面档共用同一套视觉语汇（薄荷渐变填充 + 填充末端的柔白光斑），
+ * 白点只在手指按下/拖动时淡入，充当明确的抓取点。
+ *
+ * 历史：桌面档在 e5c9a0c 去掉圆点后，这里又在 940f22d 单独把白点加了回来
+ * （理由：触摸屏没有 hover，静止光斑不足以当抓取点）。代价是同一首歌在手机
+ * 与大屏上长期两副面孔，移动端看起来「没跟上优化」。抓取点改成「按下显形」
+ * 后两个诉求同时成立：静止态与桌面同语汇，手指落下有 14px 实心点可抓。
+ *
+ * --tip 静止档比桌面(0.35)高一档到 0.5：触摸屏没有 hover 兜底，光斑再淡下去
+ * 静止时的播放头位置就彻底不可读；按下后由 .seek-bar:active 的 0.8 接管。
+ * 白点不用 :hover 触发 —— 移动端 tap 后 :hover 会残留到下一次点击别处。 */
+input[type='range'].seek-bar.seek-lg {
+  height: 32px;
+}
+input[type='range'].seek-bar.seek-lg:not(:active):not(.is-dragging) {
+  --tip: 0.5;
+}
+input[type='range'].seek-bar.seek-lg.is-dragging {
+  --tip: 0.8;
+}
+input[type='range'].seek-bar.seek-lg::-webkit-slider-runnable-track {
+  height: 6px;
+}
+input[type='range'].seek-bar.seek-lg::-webkit-slider-thumb {
+  width: 14px;
+  height: 14px;
+  /* (6px 轨道 - 14px 滑块) / 2，保证圆点与轨道中线对齐 */
+  margin-top: -4px;
+  opacity: 0;
+  transform: scale(.6);
+  border-radius: 999px;
+  background: #fff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, .45);
+  transition: opacity .14s var(--ease-mineradio), transform .14s var(--ease-mineradio);
+}
+/* 按下 / 拖动中：白点淡入并放大一档 —— 手指落下的那一刻才需要抓取点。
+   .is-dragging 由 usePlaybackProgress 挂（input / change 驱动），比只看 :active
+   稳：触摸拖动 range 时浏览器会把这段手势收归自带的 slider 拖动，:active 全程不成立，
+   指针滑出 32px 热区的那几帧也会掉 */
+input[type='range'].seek-bar.seek-lg:active::-webkit-slider-thumb,
+input[type='range'].seek-bar.seek-lg.is-dragging::-webkit-slider-thumb {
+  opacity: 1;
+  transform: scale(1);
+}
+/* 浅色主题：轨道是浅灰，纯白滑块会糊进轨道里，补一圈描边拉出轮廓 */
+html:not(.dark) input[type='range'].seek-bar.seek-lg::-webkit-slider-thumb {
+  box-shadow: 0 1px 3px rgba(0, 0, 0, .28), 0 0 0 1px rgba(0, 0, 0, .20);
+}
+
+/* ===== 全屏 Now Playing 进入动画 =====
+ * 做成「纯色幕布淡出」，而不是给整屏容器挂 transform/opacity 动画，两个原因：
+ *   1. 容器动画会把整棵子树（两层 inset-0 色斑 + 当前歌词行的 drop-shadow）提升为
+ *      合成层，首帧需重新栅格化整屏纹理，低端机上有一次肉眼可见的卡顿；幕布是
+ *      独立的一层纯色，只合成它自己，子树照常绘制。
+ *   2. 容器一旦带 transform，就会成为后代的 containing-block，内部绝对定位元素的
+ *      基准会被悄悄改写（本文件顶部多处依赖绝对定位铺满）。
+ * 幕布取 --fc-bg（随深浅主题），结束后停在 opacity:0，不参与命中测试。 */
+@keyframes now-playing-veil {
+  from { opacity: 1; }
+  to   { opacity: 0; }
+}
+.now-playing::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  pointer-events: none;
+  background: var(--fc-bg);
+  animation: now-playing-veil .24s ease-out both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .now-playing::after { animation: none; opacity: 0; }
+}
+
+/* ===== 音量条 volume-bar：与 seek-bar 同一套视觉语言 =====
+ * 之前用原生 range + 内联 linear-gradient：填充是实心硬边、无滑块，
+ * 和进度条并列时显得粗糙（胶囊长度有限，内联渐变两端还容易切不住）。
+ * 这里复用 seek-bar 的「薄荷渐变填充 + 播放头渐变高光」，--volume 传入音量百分比。
+ * 轨道/高度与 seek-bar 对齐，但热区收窄到 16px，避免在小胶囊里抢走播放按钮的点击区 */
+input[type='range'].volume-bar {
+  height: 16px;
+  background: transparent;
+  transition: --tip 0.18s var(--ease-mineradio);
+}
+input[type='range'].volume-bar:hover,
+input[type='range'].volume-bar:active {
+  --tip: 0.8;
+}
+input[type='range'].volume-bar::-webkit-slider-runnable-track {
+  height: 5px;
+  border-radius: 999px;
+  background:
+    radial-gradient(
+      circle 10px at var(--volume, 0%) 50%,
+      rgba(255, 255, 255, var(--tip)) 0%,
+      transparent 100%
+    ),
+    linear-gradient(
+      to right,
+      rgb(var(--tw-mint) / 0.30) 0%,
+      rgb(var(--tw-mint) / 0.95) var(--volume, 0%),
+      var(--track-fill) var(--volume, 0%)
+    );
+}
+input[type='range'].volume-bar::-webkit-slider-thumb {
+  width: 12px;
+  height: 12px;
+  margin-top: -3.5px;
+  opacity: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+/* ===== 大屏（≥1500px）播放控件放大 =====
+ * 全屏/大窗口下底部播放控制台（btn-icon / 进度条 / 音量条）整体放大一档，
+ * 小窗口保持原紧凑尺寸。仅作用于带 -xl 修饰类的播放条控件，不影响页面其他 btn-icon。 */
+@media (min-width: 1500px) {
+  .btn-icon.btn-xl { width: 34px; height: 34px; border-radius: var(--r-ds-media); }
+  input[type='range'].seek-bar.seek-xl { height: 28px; }
+  input[type='range'].seek-bar.seek-xl::-webkit-slider-runnable-track { height: 6px; }
+  input[type='range'].volume-bar.volume-xl { height: 20px; }
+  input[type='range'].volume-bar.volume-xl::-webkit-slider-runnable-track { height: 6px; }
+}
+
+.row-hover { transition: background 0.18s var(--ease-mineradio); }
+.row-hover:hover { background: rgba(0,245,212,.075); }
+
+.apple-press { transition: transform 0.18s var(--ease-mineradio); }
+.apple-press:active { transform: scale(0.96); }
+
+/* ===== 歌曲列表列宽档位（容器查询） =====
+ * 病灶：歌曲行原先用**视口**断点写死列宽（md:grid-cols-[...10rem_12rem_2.5rem_4rem_2.5rem]），
+ * 而歌曲表的可用宽度取决于**容器**，与视口差着一大截。实测 1198px 窗口：
+ *   侧栏 224 + 页面左右内边距 64 + 右侧 Now Playing 面板 288 + 滚动条 ⇒ 容器只剩约 622px。
+ * 固定列（艺术家 160 + 专辑 192 + 收藏 40 + 时长 64 + 更多 40 = 496）加上行内边距，
+ * 已经吃满 622 ⇒ 弹性标题列 `minmax(0,1fr)` 塌到 0，标题截成「Thi…」，
+ * 右侧却留大片空白（用户截图的现场）。视口断点看不出容器实际多窄，只能改用容器断点。
+ *
+ * 档位按「标题可用文字宽」倒推。标题文字宽 = W − 8(容器 pr-2) − 80(封面 44 + 间距 12 + 内边距 24)
+ * − 固定列；收藏/时长/更多恒为 40 + 64 + 40 = 144。本机最长的真实标题
+ * 「Everybody Dies In Their Nightmares」实测约 253px，故各档都保证 ≥ 208px：
+ *   W ≥ 1000：艺术家 160 + 专辑 192 + 144 = 496 ⇒ 标题 ≥ 416px
+ *   780 ≤ W < 1000：艺术家 144 + 专辑 160 + 144 = 448 ⇒ 标题 ≥ 244px
+ *   568 ≤ W < 780：艺术家收起(0) + 专辑 112 + 144 = 256 ⇒ 标题 ≥ 224px
+ *   W < 568：艺术家与专辑都收起 ⇒ 固定列仅 144 ⇒ 标题 = W − 232（W=446 时 214px）
+ * 收起的列一律把信息挪到别处（艺术家→标题下方第二行），不做信息删减。
+ *
+ * ⚠️ 隐藏列必须用 visibility + 去掉水平内边距，**不能 display:none**：
+ * display:none 的元素不再是 grid item，其后的列会整体左移一格——
+ * 实测收藏列被塞进 0 宽轨道压没、时长列被 2.5rem 轨道裁短，行尾反而空出 2.5rem。
+ * 容器查询要求调用方给父级加 container-type（只测 inline 轴，不影响块轴滚动）。
+ */
+.track-list-container {
+  container-type: inline-size;
+}
+
+/* ===== 表格列表（收藏页 / 最近播放页）的列宽：固定布局 =====
+ *
+ * 病灶（实拍 + CDP 实测）：标题单元格此前靠 `max-w-xs`(320px) 当上限，但 auto 表
+ * 布局的列宽是**内容驱动**的——标题是 nowrap + truncate（min-content 等于整串），
+ * 320 只是把它从「整串宽」压到 320，压不到容器宽度。于是
+ *   表格宽 = 320(标题) + 40(收藏) + 48(时长) + 内边距 ⇒ 实测 389px，
+ * 手机竖屏容器只有约 329px（CSS 视口 361 − 页面 px-4）。溢出的 60px 被容器的
+ * padding-box 右缘裁掉（`overflow-y-auto` 让另一轴计算成 auto，该轴就是个裁剪盒），
+ * 表现为**收藏爱心被切掉一半、时长整列彻底看不见**。
+ *
+ * 修法：`table-layout: fixed` —— 列宽只认列上声明的 width，与内容无关。标题列不声明
+ * 宽度（吃掉剩余空间），truncate 这才有确定宽度可用、真的出省略号。其余列沿用原
+ * 桌面的 max-w-40 / 48 数值（10rem / 12rem），宽窗下观感与改造前一致；窄容器档位由
+ * 下面的 @container 规则继续接管（与 .track-row-grid 同源）。
+ * ⚠️ 固定布局下「列宽之和 > 表宽」时表格会**被撑宽**，所以新增列必须给得出宽度，
+ * 别在这一档里加没宽度的列。
+ */
+.track-row-table {
+  table-layout: fixed;
+}
+.track-row-table .track-col-artist {
+  width: 10rem;
+}
+.track-row-table .track-col-album {
+  width: 12rem;
+}
+
+/* 默认档（宽窗）：标题 1fr / 艺术家 10rem / 专辑 12rem / 收藏 2.5rem / 时长 4rem / 更多 2.5rem */
+.track-row-grid {
+  --track-cols: minmax(0, 1fr) 10rem 12rem 2.5rem 4rem 2.5rem;
+}
+
+/* md 以下沿用 Tailwind 的移动端三列模板（标题双行 / 收藏 / 时长），此处不接管 */
+@media (min-width: 768px) {
+  .track-row-grid {
+    grid-template-columns: var(--track-cols);
+  }
+}
+
+@container (max-width: 999px) {
+  .track-row-grid {
+    --track-cols: minmax(0, 1fr) 9rem 10rem 2.5rem 4rem 2.5rem;
+  }
+  /* 表格列表同档收窄（理由见 .track-row-table 顶部注释） */
+  .track-row-table .track-col-artist {
+    width: 9rem;
+  }
+  .track-row-table .track-col-album {
+    width: 10rem;
+  }
+}
+
+/* 窄档：艺术家列收起 → 「艺术家」挪到标题下方第二行（行高 72px 本就容得下两行，
+ * 移动端就是这么排的），腾出的 128px 全给标题 */
+@container (max-width: 779px) {
+  .track-row-grid {
+    --track-cols: minmax(0, 1fr) 0 7rem 2.5rem 4rem 2.5rem;
+  }
+  /* 最近播放（RecentPage）/ 收藏（LikedPage）这两张 <table> 与上面的网格共用同一套
+   * 档位阈值。它们原先用视口断点 `hidden md:table-cell` 决定列的去留，只知道
+   * 「视口 ≥768」，不知道容器其实只有一半。车机竖屏 800×1280 正是反例——视口 800
+   * 过了 md，容器却被侧栏 224 + 页面内边距 64 压到 512，四列硬塞成
+   * 标题 203 / 歌手 179 / 专辑 65 / 时长 64，专辑列连表头两个字都放不下。
+   * 表格改用档位后与网格表现一致：歌手列收起，信息下沉到标题下方第二行
+   * （.track-artist-inline 自带 `block md:hidden`，双类选择器压过 .md\:hidden）。
+   * ⚠️ 表格里可以直接 display:none：td 不是 grid item，不占轨道，不会像网格那样
+   * 把后继列整体左移一格。 */
+  .track-row-table .track-col-artist {
+    display: none;
+  }
+  .track-row-table .track-artist-inline {
+    display: block;
+  }
+  /* 专辑列同档收窄到 7rem（与网格的 --track-cols 对齐，理由见上） */
+  .track-row-table .track-col-album {
+    width: 7rem;
+  }
+  .track-row-grid > .track-col-artist {
+    visibility: hidden;
+    padding-inline: 0;
+    overflow: hidden;
+  }
+  /* 双类选择器压过 Tailwind 的 .md\:hidden（单类，utilities 层排在后） */
+  .track-row-grid .track-artist-inline {
+    display: block;
+  }
+}
+
+/* 最窄档：连专辑列也收起。专辑是「有更好、没有也能活」的一列，标题不是 */
+@container (max-width: 567px) {
+  .track-row-grid {
+    --track-cols: minmax(0, 1fr) 0 0 2.5rem 4rem 2.5rem;
+  }
+  .track-row-grid > .track-col-album {
+    visibility: hidden;
+    padding-inline: 0;
+    overflow: hidden;
+  }
+  /* 表格列表同档收起专辑列（理由见 779px 档的注释） */
+  .track-row-table .track-col-album {
+    display: none;
+  }
+}
+
+/* ===== 音乐库详情页（推荐歌单 / 榜单）的窄容器分档 =====
+ *
+ * 病灶（实机复现 + CDP 实测）：详情页滚动容器只声明了 `overflow-y-auto`，而
+ * CSS 规定「一轴为 auto/scroll 时，另一轴的 visible 会**计算成 auto**」——
+ * 容器因此是**横向可滚动容器**：Hero 的 min-content 宽 373px 在窄容器里放不下
+ * （实测 390px 视口溢出 7px、360px 溢出 37px、320px 溢出 77px），整页就能被手指
+ * 左右拖动，划走之后 Hero 被推出屏幕、左边露出空白。桌面端只是在容器宽
+ * 373–412px 之间恰好不溢出，所以这个坑只在手机上显形。
+ *
+ * 分档方式与 `.track-row-grid` 同源：**容器查询**而非视口断点。详情页列表限宽 720px、
+ * 容器的可用宽度由侧栏 / 右侧瓷砖 / 页面内边距共同决定，与视口宽度没有稳定对应关系
+ * （见 useContainerWidth 顶部说明）。调用方给滚动容器加 `.hall-detail-scroll`
+ * 提供 container-type，Hero 与按钮行按容器宽分档。
+ *
+ * ⚠️ `container-type: inline-size` 只测 inline 轴，不改变块轴滚动行为；
+ * 但**不能加在滚动容器本身之外的祖先上**——那会把 Hero 的可用宽度算成整页宽度。
+ */
+.hall-detail-scroll {
+  container-type: inline-size;
+}
+
+/* 窄档（容器 < 420px：手机竖屏、窄窗口）：Hero 由「封面在左 / 文字在右」改为纵向堆叠，
+ * 封面缩到 96px。横排时标题列只剩约 214px——歌单名几乎全部截断，中英混排的歌名
+ * 更是一眼只看得出前两个字；改纵向后标题列拿到整宽，标题与元信息都读得全。 */
+@container (max-width: 419px) {
+  .hall-hero {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 14px;
+  }
+  .hall-hero > * {
+    min-width: 0;
+    max-width: 100%;
+  }
+  .hall-hero__cover {
+    width: 96px;
+    height: 96px;
+  }
+  .hall-hero__actions {
+    margin-top: 14px;
+  }
+}
+
+/* 极窄档（容器 < 320px）：两个 pill 并排需要 221px，此时连标题也只剩不到两行宽度。
+ * 按钮改为整宽铺满并纵向排列——触屏上这是更好按的形态，也彻底消掉按钮行撑宽的可能 */
+@container (max-width: 319px) {
+  .hall-hero__actions {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+  .hall-hero__actions > * {
+    width: 100%;
+  }
+}
+
+/* ===== 旋转黑胶唱片（歌曲详情页封面） =====
+ * 播放中匀速旋转；暂停用 animation-play-state 停转，避免回跳
+ */
+.vinyl-disc {
+  background: repeating-radial-gradient(circle at 50% 50%, #1a1b20 0px, #1a1b20 1px, #0f1013 2px, #0f1013 4px);
+  box-shadow:
+    0 18px 48px rgba(0, 0, 0, .45),
+    inset 0 1px 0 rgba(255, 255, 255, .06),
+    0 0 0 1px rgba(255, 255, 255, .05);
+  animation: vinyl-spin 24s linear infinite;
+  animation-play-state: paused;
+}
+.vinyl-disc.is-playing {
+  animation-play-state: running;
+}
+@keyframes vinyl-spin {
+  to { transform: rotate(360deg); }
+}
+/* 详情页沉浸背景：侧栏/瓷砖折叠动画期间（300ms）不渲染全屏 blur-[64px] 背景，
+   动画结束后再淡入，避免软件渲染下每帧重算全屏模糊导致展开/收起过程掉帧 */
+@keyframes backdrop-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+/* ===== ambient-backdrop（封面色光晕） =====
+ * 玻璃材质需要背后有可折射的内容；当背景纯色时玻璃看起来"假"。
+ * 此类挂在 App 根容器，渲染柔和的色斑（用封面提取色驱动，或回退到默认薄荷青+香槟金），
+ * 让所有 backdrop-blur 的玻璃都有光晕可折射。
+ */
+.ambient-backdrop {
+  position: relative;
+  isolation: isolate;
+}
+/* 底层：给页面一个「有颜色的底」。纯黑底会让任何半透明色斑严重降饱和，
+ * 这正是改造前色场几乎看不见的原因之一。 */
+.ambient-backdrop::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -2;
+  pointer-events: none;
+  background-color: var(--ambient-base);
+}
+/* 色场：多个独立色斑层，各自 filter: blur() 柔化边界。
+ * 技术依据（参考站实测）：其蓝色极光 = 「radial-gradient 色块 + filter: blur(60~100px)」，
+ * 而非 backdrop-filter —— filter 作用于元素自身、走合成层，
+ * 比 backdrop-filter 的逐帧重采样便宜得多。
+ *
+ * ⚠️ 关键：色斑必须**分层独立**，不能塞进同一个元素的 background 列表。
+ * 原因：多层 radial-gradient 在同一元素里会先叠加成一张图、再整体模糊，
+ * 结果是各色光互相中和成一片灰雾；分开成独立元素后，每层各自保持色相与边缘，
+ * 玻璃才折射得出「一条一条的光带」而不是「一团糊」。 */
+.ambient-blob {
+  position: absolute;
+  pointer-events: none;
+  z-index: -1;
+  border-radius: 50%;
+  /* 切歌时色斑平滑过渡（依赖上方 @property 注册；未注册则此项无效但不报错） */
+  transition: --ambient-from 0.9s var(--ease-mineradio),
+              --ambient-to 0.9s var(--ease-mineradio),
+              --ambient-glow 0.9s var(--ease-mineradio);
+}
+
+/* ⚠️ 性能铁律：**色斑上不能出现 filter，只要它同时在动。**
+ *
+ * 这是本项目最严重的一处卡顿根因。实测（1280×800）：
+ *   三个色斑 filter: blur(80~110px) + infinite transform 动画 →  4 FPS（每帧 ~240ms）
+ *   同一份视觉，改成纯 radial-gradient（无 filter）+ 保留动画 → 60 FPS
+ *   仅把动画停掉、filter 与半径原样保留                      → 60 FPS
+ *   把动画放慢到 90s（仍在跑）                              →  4 FPS（无效）
+ *   去掉 filter 但改用 opacity 动画（保留 blur）              →  4 FPS（无效）
+ *   把 blur 半径减半、或只留一层 blur                        →  7~12 FPS（治标不治本）
+ *
+ * 结论有两条，都是反直觉的：
+ *   1. 「filter + 任何动画」同元素共存即掉帧，与动画改的是 transform 还是 opacity 无关。
+ *      进行中的动画会使滤镜结果**每帧失效重算**；放慢动画只是让变化幅度变小，
+ *      不会让浏览器复用上一帧的模糊结果。
+ *   2. 分层（把动画挪到子元素）、提升合成层（will-change/translateZ）都**救不回来**——
+ *      缩放与位移会让已模糊的位图重新采样，滤镜仍逐帧执行。实测三种结构改造均无改善。
+ *
+ * 解法：**不要 filter，直接用 radial-gradient 自己做柔边。**
+ *   radial-gradient 的多色标本身就是连续渐变，`transparent 68%` 这类收尾已经足够柔和，
+ *   肉眼与 blur(90px) 几乎无差，但它是**静态背景图**：
+ *   色斑移动时只发生合成层位移，不触发任何滤镜运算。
+ * 多个色标（0% → 30% → 55% → 78%）进一步压平边缘，替代 blur 的过渡带。
+ *
+ * 因此 .ambient-blob 一族**不得**再引入 filter；若将来确需模糊，
+ * 只能加在「绝对静止、无动画」的元素上。 */
+
+/* ===== 色斑几何：角落辉光，不是全屏雾 =====
+ * 三层各自锚在一个角落，半径收到视口的三到四成，画面中心保持 --ambient-base 实色。
+ * 位置不是随便挑的，而是对着「哪里有玻璃」放的：
+ *   primary  → 左上：侧栏全高贴在左缘，需要一条可折射的光
+ *   secondary→ 右下：右侧 Now Playing 瓷砖同理
+ *   glow     → 左下偏中：悬浮播放条落在这里，玻璃背后得有明暗差
+ * 内容区（画面中部）因此不被色场冲刷，卡片与文字的对比度不再被背景吃掉。
+ *
+ * inset 用 0 而非 -20%：渐变在 76% 处就已全透明，漂移子层的 scale(1.08)
+ * 溢出部分由根容器 overflow-hidden 裁掉，不会露出直角边。 */
+.ambient-blob--primary {
+  inset: 0;
+  background: radial-gradient(ellipse 40% 44% at 6% 4%,
+    var(--ambient-from) 0%,
+    color-mix(in srgb, var(--ambient-from) 58%, transparent) 32%,
+    color-mix(in srgb, var(--ambient-from) 20%, transparent) 56%,
+    transparent 78%);
+  opacity: calc(var(--ambient-strength) * 0.95);
+}
+.ambient-blob--primary > .ambient-blob__drift {
+  animation: ambient-drift-a 34s ease-in-out infinite alternate;
+}
+/* 次色斑：右下角，与主色斑对角呼应，形成跨画面的色相过渡 */
+.ambient-blob--secondary {
+  inset: 0;
+  background: radial-gradient(ellipse 42% 46% at 96% 96%,
+    var(--ambient-to) 0%,
+    color-mix(in srgb, var(--ambient-to) 58%, transparent) 32%,
+    color-mix(in srgb, var(--ambient-to) 20%, transparent) 56%,
+    transparent 78%);
+  opacity: calc(var(--ambient-strength) * 1);
+}
+.ambient-blob--secondary > .ambient-blob__drift {
+  animation: ambient-drift-b 46s ease-in-out infinite alternate;
+}
+/* 高光斑：播放条正后方偏左。它是播放条玻璃「有光可折射」的唯一来源，
+ * 因此刻意压在底部而不是画面中部——中部要留给内容。 */
+.ambient-blob--glow {
+  inset: 0;
+  background: radial-gradient(ellipse 46% 26% at 38% 100%,
+    var(--ambient-glow) 0%,
+    color-mix(in srgb, var(--ambient-glow) 56%, transparent) 30%,
+    color-mix(in srgb, var(--ambient-glow) 18%, transparent) 54%,
+    transparent 76%);
+  opacity: calc(var(--ambient-strength) * 0.9);
+}
+.ambient-blob--glow > .ambient-blob__drift {
+  animation: ambient-drift-c 40s ease-in-out infinite alternate;
+}
+
+/* 承载漂移动画的内层。**不可省略**——实测把动画直接放回外层色斑
+ * （即让动画与 radial-gradient 背景同元素）会掉到 38.7 FPS：
+ * 外层同时挂了 color-mix 推导的自定义属性与 0.9s 过渡，动画会让它每帧重新光栅化。
+ * 挪到只做 transform 的空子层后，位移由合成器处理，外层背景保持静态缓存，实测满帧。 */
+.ambient-blob__drift {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  will-change: transform;
+}
+/* 底层色阶：只在底部留一层极轻的明度爬升，给画面一点纵深。
+ * 旧值从 62% 高度就开始铺色，等于给整个下半屏罩了第二层雾；
+ * 现在起点推到 82%，且色标强度减半——纵深还在，但不再冲刷内容。 */
+.ambient-blob--depth {
+  inset: 0;
+  border-radius: 0;
+  background: linear-gradient(180deg,
+    transparent 0%,
+    transparent 82%,
+    color-mix(in srgb, var(--ambient-to) 12%, transparent) 92%,
+    color-mix(in srgb, var(--ambient-glow) 16%, transparent) 100%);
+  filter: none;
+  opacity: var(--ambient-strength);
+}
+
+/* 用 @property 把色场变量注册成「可插值类型」。
+ * 默认情况下自定义属性是离散的（DISCRETE），改值会瞬间跳变，
+ * 所以切歌时背景色是「啪」地换掉；注册成 <color> 后才能平滑过渡。
+ * 不支持 @property 的旧内核会忽略此块，退化为瞬时切换，不影响可用性。 */
+@property --ambient-from { syntax: '<color>'; inherits: true; initial-value: rgba(0, 245, 212, 0.28); }
+@property --ambient-to   { syntax: '<color>'; inherits: true; initial-value: rgba(20, 90, 150, 0.42); }
+@property --ambient-glow { syntax: '<color>'; inherits: true; initial-value: rgba(74, 138, 196, 0.26); }
+
+/* 色场缓慢漂移：让玻璃背后的可折射内容「活着」。幅度刻意很小，
+ * 且 transform 走合成层，不触发布局/重绘。
+ * 三层用不同周期与方向，避免整块同步移动带来的「贴纸感」。 */
+@keyframes ambient-drift-a {
+  from { transform: translate3d(-2%, -1.5%, 0) scale(1.03); }
+  to   { transform: translate3d(2%, 2%, 0) scale(1.08); }
+}
+@keyframes ambient-drift-b {
+  from { transform: translate3d(2.5%, 1%, 0) scale(1.06); }
+  to   { transform: translate3d(-2%, -2.5%, 0) scale(1.01); }
+}
+@keyframes ambient-drift-c {
+  from { transform: translate3d(0, 2%, 0) scale(1.05); }
+  to   { transform: translate3d(1.5%, -1.5%, 0) scale(1.1); }
+}
+
+/* 尊重系统「减少动态效果」偏好。
+ * ⚠️ 动画挂在**子层** .ambient-blob__drift 上（外层色斑只承载静态渐变），
+ * 而 animation 属性不继承——选择器必须命中子层本身，写在父层上会静默失效。 */
+@media (prefers-reduced-motion: reduce) {
+  .ambient-blob__drift { animation: none; }
+  *, *::before, *::after {
+    scroll-behavior: auto !important;
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+  }
+  .media-card-image,
+  .media-card-play,
+  .card-affordance { transform: none; }
+}
+
+/* ===== 歌词排版、当前行高亮与逐字填充（卡拉OK） =====
+ *
+ * 三条排版铁律，都由这里与 LyricsView 的类共同保证：
+ *
+ * 1. `.lyric-line` 负责折行均衡。中文歌词在右栏（净宽仅 256px）里必然折行，
+ *    默认断行会留下极不平衡的两行——实测「當時無法為你寫的那首歌 卻是我永遠的遺憾當愛逝去」
+ *    在 256px / 16px 下是 244px + 128px，而 `text-wrap: balance` 给出 196px + 176px。
+ *    同一段文本上 `text-wrap: pretty` 与 `word-break: auto-phrase` 实测**均无效果**
+ *    （前者同默认，后者 CSS.supports 为 true 但断行结果不变），故只用 balance。
+ *    Chromium 对 ≤6 行生效，歌词行 2~3 行，正好在这一档内。
+ *
+ * 2. 段间距必须显著大于行内行距。折行后「同一句的两半」和「相邻两句」若间距接近，
+ *    语义分组会彻底消失、整块糊成文字墙。行距固定 1.5（LyricsView 的 leading-[1.5]），
+ *    段间距由那里的 space-y-* 给出：窄栏 28px（÷ 14px×1.5 = 1.33 倍），
+ *    宽栏 36px（÷ 16px×1.5 = 1.5 倍）。
+ *
+ * 3. 当前行不做 transform: scale()。非整数缩放会让字形重新采样、边缘发虚；
+ *    14 → 17px（窄栏）/ 16 → 22px（宽栏）的字号跃升已足够把当前行拉出来，
+ *    而字号是整像素，始终按整数光栅化。
+ *
+ * ## 高亮：从「整行渐变字」升级为「逐字填充」
+ *
+ * 旧实现给当前行整块套一层竖向渐变 + 双层发光，信息量只有「哪一行」，唱到句中的
+ * 进度完全看不出来。现在当前行的文字由 `.lyric-word` 绘制：一个**硬停点**横向渐变，
+ * `--lp-pct`（`0%`..`100%` 的字符串）右边的部分是「未唱」，左边是「已唱」。
+ *
+ * ⚠️ 刷新频率与发光成本耦合：`.lyric-active` 的 drop-shadow 包着这些会变的字形，
+ * `--lp-pct` 每写一次，该行就要重新栅格化并重算一次双层 drop-shadow。所以写入频率
+ * 受 LyricsView 的 KARAOKE_MIN_INTERVAL_MS（50ms）约束 —— 改小它会线性放大这份开销，
+ * 调参时必须同步评估低端机帧率。
+ *
+ * 为什么用 background-clip:text 而不是再叠一层亮字：
+ *   叠层要求两层排版完全一致，折行位置一旦差一个像素就会出重影；而 background-clip
+ *   只有一个文本层，折行、居中、字重全都天然对齐。代价是 `--lp-pct` 每变一次该行字形
+ *   就要重新光栅化，所以 LyricsView 把刷新限到 20fps（见 KARAOKE_MIN_INTERVAL_MS）。
+ *
+ * 未写 `--lp-pct` 时按 100% 处理：无逐字轴、以及 JS 还没写第一帧时都应该是「整行点亮」。
+ * 暂停**不**回退成整行点亮——停在半句正好告诉用户「唱到这里停了」，那是有用的信息。
+ *
+ * ⚠️ 先写一条不带停点的兜底声明。它兜的是**解析期**风险：若引擎不认
+ * 带变量停点的渐变（老 Chromium 对 `calc()` 停点与双位置色标都会整条丢弃），
+ * 第二条声明会被丢掉，此时兜底仍给出一整行实色亮字，不会出现
+ * 「声明无效 + 文字填充色透明 = 当前行消失」。
+ * 它**不**兜「`--lp-pct` 被写入非法值」：那时 background-image 在 computed-value 阶段
+ * 变成 none，而 -webkit-text-fill-color 仍是 transparent，整行会不可见。
+ * 这一路径当前不可达——`--lp-pct` 只有 LyricsView 的帧循环写入
+ * （`(progress * 100).toFixed(1) + '%'`，值域 `0.0%`..`100.0%`）。若将来允许主题/插件写它，
+ * 必须在写入侧校验，而不是指望这里的兜底声明。
+ */
+
+.lyric-line {
+  text-wrap: balance;
+}
+
+.lyric-word {
+  --lyric-lit: #F4FDFF;
+  /* 与浅色同理：0.55 比相邻非当前行的 /70 还淡，未唱半边会读作「这一行更次要」。
+     0.60 只比邻行淡一档，仍与已唱近白拉开足够差距。 */
+  --lyric-dim: rgba(255, 255, 255, 0.60);
+  background-image: linear-gradient(90deg, var(--lyric-lit) 0%, var(--lyric-lit) 100%);
+  /* ⚠️ 只用**单位置色标**，且停点一律取「已算好的百分比变量」`--lp-pct`。
+   * 不用 `calc(var(--lp) * 100%)`、也不用 `颜色 0 calc(...) 100%` 这种双位置写法：
+   * 老 Chromium/WebView（车机那类 Chrome 8x 引擎）会把整条声明判无效丢弃，于是只剩
+   * 上一条兜底 —— 手机端逐字填充彻底失效，当前行永远整行一次点亮，看上去就是旧版高亮。
+   * 百分比由 LyricsView 的帧循环写入（`99.0%` 这种字符串），CSS 只负责拼。 */
+  background-image: linear-gradient(
+    90deg,
+    var(--lyric-lit) 0%,
+    var(--lyric-lit) var(--lp-pct, 100%),
+    var(--lyric-dim) var(--lp-pct, 100%),
+    var(--lyric-dim) 100%
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+
+.lyric-active {
+  font-size: 17px;
+  font-weight: 600;
+  /* ⚠️ 发光必须用 drop-shadow，不能用 text-shadow。
+   * 字形填充被设成 transparent 之后（见上方 -webkit-text-fill-color），
+   * text-shadow 会从透明笔画**内部**透出来，把字照成一团光——放大实测笔画边缘全糊。
+   * drop-shadow 作用在合成后的字形轮廓上，光晕只落在字外，笔画保持锐利。
+   * 两层合成的是「柔白 + 青蓝」：单层要么偏灰要么像霓虹灯管。 */
+  filter: drop-shadow(0 0 10px rgba(168, 246, 255, 0.30)) drop-shadow(0 0 24px rgba(143, 233, 255, 0.18));
+}
+
+/* 大字号模式（歌曲详情页宽栏 / 移动端全屏页）：放大当前行，填充宽屏空间 */
+.lyric-active-lg {
+  font-size: 22px;
+}
+
+/* 手机全屏页（窄视口）：当前行的发光收敛到单层。
+ *
+ * 两层 drop-shadow 要模糊两遍合成后的整行字形，而 `--lp-pct` 每 50ms 变一次就要重算
+ * 一遍（见上方成本说明）。桌面 GPU 合成扛得住，手机 WebView 上这份开销直接换成掉帧，
+ * 同时两层青白光晕叠在 22px 汉字上、四周糊出一圈白雾，笔画反而变钝。
+ * 单层的做法在窄屏上更锐利，也省掉一半滤镜。
+ * 用 max-width 而不是靠 JS 判断：这里只影响观感与成本，不需要参与渲染决策。 */
+@media (max-width: 520px) {
+  .lyric-active,
+  .lyric-active-lg {
+    filter: drop-shadow(0 0 12px rgba(168, 246, 255, 0.22));
+  }
+  /* 当前行在手机上更容易折行（408 CSS px、20 字左右的长句就断）。
+   * 折行后行内行距 = 字号 × line-height：22px × 1.5 = 33px，与段距 36px 只差 3px，
+   * 于是「同一句折出的两半」和「相邻两句」间距几乎相等 —— 整行唱完后四条行糊成
+   * 一块文字墙，语义分组消失。把窄屏当前行收到 20px / 行距 1.35（27px），
+   * 与段距 36px 拉开到 1.33 倍，同时仍比非当前行（16px）大 25%，焦点不丢。 */
+  .lyric-active-lg {
+    font-size: 20px;
+    line-height: 1.35;
+  }
+}
+
+/* ===== 性能降级开关 =====
+ *
+ * 两个开关，语义不同：
+ *   - .resizing：窗口拖拽缩放期间
+ *   - .glass-perf-lite：进出歌曲详情页的侧栏/瓷砖宽度折叠动画期间（动画 300ms，
+ *     降级窗口 400ms，另留 100ms 余量，见 App.tsx 的 setTimeout），
+ *     模糊区域尺寸每帧变化，软件渲染下每帧重算模糊会严重掉帧（全屏尤甚），
+ *     过渡期间临时关闭玻璃模糊，动画结束后恢复
+ *
+ * ⚠️ 关闭 backdrop-filter **必须带 `!important`**，这不是偷懒：
+ *    html.control-glass-svg-ok .glass-saved-panel（0,2,1）的特异性高于
+ *    .resizing .glass-saved-panel（0,2,0），不加时总开关会静默失效，
+ *    播放条仍按 24px 模糊重算 —— 恰好在「性能降级」模式下保留最贵的操作。
+ *    此坑已实际发生过一次。 */
+.resizing .glass-regular,
+.resizing .glass-floating,
+.resizing .glass-saved-panel,
+.resizing .glass-saved-button,
+.resizing .glass-liquid,
+.glass-perf-lite .glass-regular,
+.glass-perf-lite .glass-floating,
+.glass-perf-lite .glass-saved-panel,
+.glass-perf-lite .glass-saved-button,
+.glass-perf-lite .glass-liquid {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+/* 同上两个窗口内，歌词高亮的 drop-shadow 也一并让位：此时瓷砖宽度在逐帧变化，
+   带滤镜的字形离屏纹理每帧都要重栅格化 + 模糊。降级后当前行只靠字号与渐变
+   仍然跳得出来，肉眼看不出差别。 */
+.resizing .lyric-active,
+.glass-perf-lite .lyric-active {
+  filter: none;
+}
+/* .resizing 期间停掉色场：缩放窗口时色场跟着重排、漂移动画又与缩放叠加，两者都掉帧，
+ * 直接隐藏最省事。::before 是静态纯色底、--depth 是无动画的线性渐变，都必须保留，
+ * 否则缩放时背景会闪黑。
+ * 注意色斑**已无 filter**（当前实现是纯 radial-gradient），
+ * 因此这里不再是「关掉昂贵的滤镜」，只是隐藏 + 停动画。 */
+.resizing .ambient-blob { opacity: 0; animation: none; }
+.resizing .ambient-blob--depth { opacity: var(--ambient-strength); }
+.resizing { cursor: inherit; }

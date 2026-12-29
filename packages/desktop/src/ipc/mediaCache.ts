@@ -1,0 +1,786 @@
+import { randomUUID } from 'node:crypto'
+import { resetBuffers } from './cloudBuffer'
+/**
+ * 媒体缓存（桌面端主进程）
+ *
+ * 三类内容共用一份磁盘配额：在线播放音频、曲目封面、歌词文本。总量由渲染层
+ * 设置页下发（持久化在 libraryStore），内部按固定比例切给三个池——音频 80%、
+ * 封面 15%、歌词 5%——池内各自按 lastUsed 做 LRU 驱逐，某类内容暴涨（例如一次
+ * 扫进几千张封面）不会把另一类挤到不可用。
+ *
+ * 在线歌源直链有效期通常只有几十分钟，URL 本身不能当缓存键：音频按「来源 id +
+ * 歌曲 id」推导稳定键，封面按远端地址或曲目 id 推导。命中时地址换成
+ * aurora-cache://<pool>/<file> 自定义协议（支持 Range，seek 可用）；未命中不阻塞
+ * 播放与渲染——先用原始地址，主进程在后台拉进缓存，下次即命中。
+ *
+ * 封面与歌词沿用既有落盘目录（<userData>/aurora-music/covers|lyrics，路径已写进
+ * 曲库记录），只是同时登记进索引参与配额统计与驱逐；封面被驱逐时通过 evict
+ * 通知回调清理曲库里的 coverPath，下次显示封面会按需重新提取，不留悬空路径。
+ *
+ * limitMB 为 0 表示不限制容量：不驱逐、照常新增，磁盘占用无上限；腾空间只能走
+ * 显式的「清空缓存」（见 configureMediaCache）。
+ *
+ * 配额分配、索引读写、驱逐选择、扩展名推断与稳定文件名全部取自 @aurora/shared 的
+ * mediaCacheCore：移动端（app/src/services/platform/mobile/mediaCache.ts）用的是同一份，
+ * 两端只在「怎么落盘」上有差异（这里是 node:fs，那边是 Capacitor Filesystem）。
+ * 这些口径一旦各写一份，改一端漏一端就会让桌面与手机对同一份配额算出不同的结果。
+ */
+import { app, ipcMain } from 'electron'
+import fs from 'fs'
+import path from 'path'
+import { Readable } from 'stream'
+import { pipeline } from 'stream/promises'
+import {
+  CACHE_FETCH_UA,
+  CACHE_POOLS,
+  CACHE_TOUCH_FLUSH_MS,
+  audioExtFrom,
+  cacheBodyKey,
+  cacheFileKey,
+  hashCacheKey,
+  imageExtFrom,
+  parseCacheIndex,
+  poolLimitsMB,
+  selectEvictions,
+  serializeCacheIndex,
+  sumSizes,
+  type CacheEntry,
+  type CachePool,
+} from '@aurora/shared'
+
+export const CACHE_SCHEME = 'aurora-cache'
+
+/** 池的顺序沿用 shared 的声明顺序：三处遍历（初始化、驱逐、清空）都依赖它 */
+const POOLS = CACHE_POOLS
+
+/**
+ * 各池落盘目录（相对 userData）。
+ * 封面与歌词沿用原目录：路径已写进曲库记录与渲染层，迁目录只会平添一次性重写
+ * 风险；这里仅把文件登记进统一索引，参与配额统计与驱逐。
+ *
+ * 这是**有意的平台差异**，不进 shared：移动端封面写在应用专属缓存目录（曲库内嵌封面
+ * 走 convertFileSrc，驱逐时无法安全回填成文件路径，不能纳入配额），桌面端则与曲库
+ * 共用 aurora-music/covers。
+ */
+const POOL_SUBDIR: Record<CachePool, string> = {
+  audio: 'audio-cache',
+  cover: path.join('aurora-music', 'covers'),
+  lyrics: path.join('aurora-music', 'lyrics'),
+}
+
+const INDEX_FILE = 'index.json'
+/** 命中只改内存的 lastUsed，攒一会儿再落盘：播放中的 Range 请求会高频命中 */
+const TOUCH_FLUSH_MS = CACHE_TOUCH_FLUSH_MS
+
+export interface CacheEvictPayload {
+  pool: CachePool
+  trackId?: string
+  filePath: string
+}
+
+let userDataDir = ''
+let initialized = false
+/** 总配额（MB）：0 = 不限制容量（不驱逐、照常新增），负数与非有限值在 configureMediaCache 归一为默认值 */
+let limitMB = 1024
+/** 索引键（`<pool>:<stem>`）→ 条目 */
+const entries = new Map<string, CacheEntry>()
+/** `<pool>:<文件名>` → 索引键：协议请求只带 pool 与文件名，据此 O(1) 反查（兼作路径白名单） */
+const fileToKey = new Map<string, string>()
+/** 同一目标的并发下载去重：直链失效/网络慢时避免重复拉流 */
+const inflight = new Set<string>()
+/** 命中改过 lastUsed 但还没落盘的标记 */
+let touchedDirty = false
+let flushTimer: ReturnType<typeof setInterval> | null = null
+/**
+ * 清空代数：清空会把索引整体抹掉，而此刻可能还有下载卡在 await 上。
+ * 下载完成时比对代数，发现期间被清空就直接丢弃，不重新登记（否则用户点了
+ * 「清空缓存」却看到占用又涨回去，且那个文件没有任何曲目引用它）。
+ */
+let cacheEpoch = 0
+let evictListener: ((payload: CacheEvictPayload) => void) | null = null
+let clearListener: ((removedCoverFiles: string[]) => void) | null = null
+
+/** 注册驱逐通知：封面被清出缓存时由调用方（handlers）清理曲库里的 coverPath */
+export function setCacheEvictListener(fn: ((payload: CacheEvictPayload) => void) | null): void {
+  evictListener = fn
+}
+
+/** 注册清空通知：带上被删掉的封面文件清单，调用方据此精确回填曲库 */
+export function setCacheClearListener(fn: ((removedCoverFiles: string[]) => void) | null): void {
+  clearListener = fn
+}
+
+// ─── 容量分配 ────────────────────────────────────────────────
+
+/**
+ * 容量分配直接用 shared 的实现（移动端同一份），重新导出是为了让冒烟脚本与
+ * 校验脚本仍能按 `mod.poolLimitsMB(...)` 断言两端口径一致。
+ */
+export { poolLimitsMB }
+
+function poolLimitBytes(pool: CachePool): number {
+  return Math.floor(poolLimitsMB(limitMB)[pool] * 1024 * 1024)
+}
+
+/**
+ * 当前占用（字节）：三类内容合计。
+ * 统计口径取自 shared 的 sumSizes，与移动端「设置页看到的占用」同源
+ */
+function totalUsedBytes(): number {
+  return sumSizes(entries.values())
+}
+
+// ─── 索引 ────────────────────────────────────────────────────
+
+function poolDirOf(pool: CachePool): string {
+  return path.join(userDataDir, POOL_SUBDIR[pool])
+}
+
+/** 索引键与反查键的拼法来自 shared：两端必须同构，否则切端时索引互不认账 */
+const bodyKey = cacheBodyKey
+const fileKey = cacheFileKey
+
+function indexPath(): string {
+  return path.join(poolDirOf('audio'), INDEX_FILE)
+}
+
+/**
+ * 稳定文件名主体：sha1(缓存键)。
+ * 用 shared 的纯 JS SHA-1（已实测与 node crypto 在 padding 边界 55/56/63/64 字节处
+ * 逐字节一致），保证两端对同一个键算出的文件名相同——否则用户在桌面缓存的音频，
+ * 到了手机端会因文件名不同而重新下载一遍。
+ */
+const hashKey = hashCacheKey
+
+function saveIndex(): void {
+  if (!initialized) return
+  touchedDirty = false
+  try {
+    // 目录可能被手动删除，写索引前自愈
+    fs.mkdirSync(poolDirOf('audio'), { recursive: true })
+    // 序列化口径取自 shared（已实测与原手写 JSON.stringify 字节一致）：两端索引格式
+    // 一旦分叉，用户在某一端写下的缓存到另一端就读不回来
+    fs.writeFileSync(indexPath(), serializeCacheIndex(entries), 'utf-8')
+  } catch (err) {
+    console.warn('[MediaCache] 索引写入失败:', err)
+  }
+}
+
+/**
+ * 刷新条目的最近使用时间。
+ * 只改内存并置脏标记：命中发生在播放热路径上（一次播放会发很多 Range 请求），
+ * 每次都同步重写整份索引会让主进程在拖动进度条时卡顿。定时 flush + 结构性
+ * 变更时立即落盘，崩溃最多丢一个刷新周期的 LRU 精度。
+ */
+function touchEntry(entry: CacheEntry): void {
+  entry.lastUsed = Date.now()
+  touchedDirty = true
+}
+
+function flushTouched(): void {
+  if (touchedDirty) saveIndex()
+}
+
+/** 加载索引并校验文件完整性：索引存在但文件丢失的条目直接剔除 */
+function loadIndex(): void {
+  entries.clear()
+  fileToKey.clear()
+  try {
+    // 解析（含 v1 单池格式升级与非法条目丢弃）取自 shared，两端同构；
+    // 这里只补一层桌面端特有的校验：索引存在但文件已丢的条目直接剔除
+    const parsed = parseCacheIndex(JSON.parse(fs.readFileSync(indexPath(), 'utf-8')))
+    for (const [indexKey, entry] of parsed) {
+      if (!fs.existsSync(path.join(poolDirOf(entry.pool), entry.file))) continue
+      entries.set(indexKey, entry)
+      fileToKey.set(fileKey(entry.pool, entry.file), indexKey)
+    }
+  } catch {
+    // 首次启动或索引损坏：空索引重来
+  }
+}
+
+/**
+ * 收编目录里未登记的文件：老版本的音频缓存、历史封面与歌词文件都没进过索引，
+ * 不接管就永远不受配额约束，磁盘占用只涨不降。
+ *
+ * 这里**不碰** `.part`：进程存活期内半截文件只可能是正在下载的那一个，删掉它会让
+ * 在途下载在 rename 时报 ENOENT，白拉一遍流量。陈旧 `.part` 只可能来自上次崩溃，
+ * 清理交给 initMediaCache 走 cleanStaleParts 做一次即可。
+ */
+function adoptExistingFiles(): void {
+  for (const pool of POOLS) {
+    const dir = poolDirOf(pool)
+    let names: string[] = []
+    try {
+      names = fs.readdirSync(dir)
+    } catch {
+      continue
+    }
+    for (const name of names) {
+      if (name === INDEX_FILE) continue
+      if (name.endsWith('.part')) continue
+      const fk = fileKey(pool, name)
+      if (fileToKey.has(fk)) continue
+      let stat: fs.Stats
+      try {
+        stat = fs.statSync(path.join(dir, name))
+      } catch {
+        continue
+      }
+      if (!stat.isFile()) continue
+      const stem = name.replace(/\.[^.]+$/, '')
+      const indexKey = bodyKey(pool, stem)
+      if (entries.has(indexKey)) continue
+      // 没有原始记录，只能拿文件修改时间当最近使用时间
+      entries.set(indexKey, {
+        pool,
+        file: name,
+        size: stat.size,
+        lastUsed: stat.mtimeMs || Date.now(),
+        trackId: pool === 'audio' ? undefined : stem,
+      })
+      fileToKey.set(fk, indexKey)
+    }
+  }
+}
+
+// ─── 驱逐 ────────────────────────────────────────────────────
+
+/**
+ * 删除条目：文件、索引、反查表一起清，并通知调用方（曲库里的悬空引用由它回填）。
+ * 池超限驱逐走这里；整池清空批量处理，逐条通知反而拖慢（见 clearMediaCache）。
+ */
+function dropEntry(key: string, entry: CacheEntry, notify = true): void {
+  const abs = path.join(poolDirOf(entry.pool), entry.file)
+  try {
+    fs.unlinkSync(abs)
+  } catch {
+    // 文件已不在，只清索引
+  }
+  entries.delete(key)
+  const fk = fileKey(entry.pool, entry.file)
+  if (fileToKey.get(fk) === key) fileToKey.delete(fk)
+  if (notify && evictListener) {
+    try {
+      evictListener({ pool: entry.pool, trackId: entry.trackId, filePath: abs })
+    } catch (err) {
+      console.warn('[MediaCache] 驱逐回调失败:', (err as Error).message)
+    }
+  }
+}
+
+/** 超限时从最久未用的开始删，直到回到该池配额内 */
+function evictPool(pool: CachePool): void {
+  // 不限制档（0）不分配配额，也就没有「超限」可言：不淘汰任何条目，
+  // 配置档位被重新解释就静默删掉用户已有的歌词与封面，是没人能预料到的行为；
+  // 腾空间由用户显式按「清空缓存」完成。
+  if (limitMB <= 0) return
+  // 挑谁该删的规则（最久未用优先、配额为 0 不删）来自 shared，与移动端同一份；
+  // 这里只负责把选出来的条目真正删盘
+  const doomed = selectEvictions(entries, pool, poolLimitBytes(pool))
+  for (const key of doomed) {
+    const entry = entries.get(key)
+    if (entry) dropEntry(key, entry)
+  }
+}
+
+function evictAllPools(): void {
+  for (const pool of POOLS) evictPool(pool)
+}
+
+/** 登记条目并按池配额驱逐，最后落盘索引 */
+function putEntry(key: string, entry: CacheEntry): void {
+  const prev = entries.get(key)
+  if (prev && prev.file !== entry.file) {
+    try {
+      fs.unlinkSync(path.join(poolDirOf(prev.pool), prev.file))
+    } catch {
+      // 忽略
+    }
+    const fk = fileKey(prev.pool, prev.file)
+    if (fileToKey.get(fk) === key) fileToKey.delete(fk)
+  }
+  entries.set(key, entry)
+  fileToKey.set(fileKey(entry.pool, entry.file), key)
+  evictPool(entry.pool)
+  saveIndex()
+}
+
+// ─── 生命周期 ────────────────────────────────────────────────
+
+/**
+ * 清掉上次崩溃留下的半截文件（.part）。
+ *
+ * 只在初始化时调用一次：进程活着时 `.part` 必然对应一个正在进行的下载（下载器
+ * 无论成功失败都会自己收拾，见 downloadToCache），此时删它只会让在途下载在 rename
+ * 时报 ENOENT、白拉一遍流量。放在配置下发路径上尤其糟——用户连点几下档位胶囊
+ * 就能把正在预热的内容全部作废。
+ */
+function cleanStaleParts(): void {
+  for (const pool of POOLS) {
+    const dir = poolDirOf(pool)
+    let names: string[] = []
+    try {
+      names = fs.readdirSync(dir)
+    } catch {
+      continue
+    }
+    for (const name of names) {
+      if (!name.endsWith('.part')) continue
+      try {
+        fs.unlinkSync(path.join(dir, name))
+      } catch {
+        // 忽略
+      }
+    }
+  }
+}
+
+/** 启动时加载索引、接管历史文件并做一次容量收敛 */
+export function initMediaCache(): void {
+  try {
+    userDataDir = app.getPath('userData')
+    for (const pool of POOLS) fs.mkdirSync(poolDirOf(pool), { recursive: true })
+    initialized = true
+    // 残留 .part 先清（上次崩溃的产物），再收编，避免把半截文件当历史文件接管
+    cleanStaleParts()
+    loadIndex()
+    adoptExistingFiles()
+    // 历史文件纳入统计后可能已经超限，启动就收敛一次，而不是等下次写入
+    evictAllPools()
+    saveIndex()
+    // 命中只改内存里的 lastUsed（见 touchEntry），定时落盘即可：播放中的
+    // Range 请求会高频命中，每次同步重写整份索引会把主进程卡住
+    if (!flushTimer) {
+      flushTimer = setInterval(flushTouched, TOUCH_FLUSH_MS)
+      flushTimer.unref?.()
+    }
+  } catch (err) {
+    console.warn('[MediaCache] 初始化失败:', err)
+  }
+}
+
+function configureMediaCache(nextLimitMB: number): void {
+  const next = Number(nextLimitMB)
+  limitMB = Number.isFinite(next) && next >= 0 ? Math.floor(next) : 1024
+  if (!initialized) return
+  // 不限制档也要走完收编与落盘：早退会让这次配置下发白白丢掉索引写入。
+  // 收编是为了把历史上没进过索引的文件纳入统计（否则它们既不计入占用也不受
+  // 配额约束）；evictAllPools 在不限制档下因配额为 0 自然不删任何东西，
+  // 但收编结果仍要写进索引，所以这里不做档位分支。
+  adoptExistingFiles()
+  evictAllPools()
+  saveIndex()
+}
+
+function clearMediaCache(): void {
+  // 整池清空：逐条通知会让调用方对着几百上千条记录各写一次库，这里把被删的
+  // 封面文件收集起来一次性通知；不能按目录整片清库——同目录里还有没纳入缓存的
+  // 曲库封面，那部分记录必须原样保留
+  cacheEpoch++
+  resetBuffers()
+  const removedCovers: string[] = []
+  for (const [key, entry] of [...entries.entries()]) {
+    if (entry.pool === 'cover') removedCovers.push(path.join(poolDirOf('cover'), entry.file))
+    dropEntry(key, entry, false)
+  }
+  entries.clear()
+  fileToKey.clear()
+  saveIndex()
+  if (clearListener && removedCovers.length > 0) {
+    try {
+      clearListener(removedCovers)
+    } catch (err) {
+      console.warn('[MediaCache] 清空回调失败:', (err as Error).message)
+    }
+  }
+}
+
+/** 当前占用：三类内容合计，不再按类拆分（容量是统一配额） */
+export function getCacheUsage(): { usedBytes: number; count: number } {
+  return { usedBytes: totalUsedBytes(), count: entries.size }
+}
+
+// ─── 下载 ────────────────────────────────────────────────────
+
+/** 拉流缓存用的 UA，与移动端同一份（见 shared 的 CACHE_FETCH_UA） */
+const UA = CACHE_FETCH_UA
+
+/**
+ * 后台拉流写缓存：先写临时文件再原子改名，避免半截文件进索引。
+ * extOf 传 shared 的 audioExtFrom / imageExtFrom（与移动端同一份）：扩展名一旦两端
+ * 各判一套，同一个键会在两端算出不同文件名，缓存互相读不到、只能重下。
+ */
+async function downloadToCache(
+  pool: CachePool,
+  indexKey: string,
+  stem: string,
+  url: string,
+  headers: Record<string, string> | undefined,
+  extOf: (contentType: string | null, url: string) => string
+): Promise<void> {
+  if (inflight.has(indexKey)) return
+  inflight.add(indexKey)
+  const epoch = cacheEpoch
+  // 半截文件路径提到 try 外：失败路径要自己收拾，不能再指望收编顺带删掉
+  // （收编已不再碰 .part，见 adoptExistingFiles 的说明）
+  let tmpPath = ''
+  try {
+    const dir = poolDirOf(pool)
+    // 目录可能被用户手动删除，写入前自愈
+    fs.mkdirSync(dir, { recursive: true })
+    const resp = await fetch(url, {
+      headers: { 'User-Agent': UA, ...(headers || {}) },
+      // 与歌曲下载同口径：10 分钟上限
+      signal: AbortSignal.timeout(600000),
+    })
+    if (!resp.ok || !resp.body) {
+      console.warn(`[MediaCache] 下载失败：HTTP ${resp.status}`, url)
+      return
+    }
+    const ext = extOf(resp.headers.get('content-type'), url)
+    const finalFile = `${stem}${ext}`
+    tmpPath = path.join(dir, `${finalFile}.part`)
+    const finalPath = path.join(dir, finalFile)
+    await pipeline(Readable.fromWeb(resp.body as any), fs.createWriteStream(tmpPath))
+
+    // 下载期间缓存可能被整体清空：写完直接丢弃，不进索引
+    // （清空场景若照常登记，用户会看到「清空缓存」后占用又涨回去）
+    if (epoch !== cacheEpoch) {
+      fs.unlinkSync(tmpPath)
+      tmpPath = ''
+      return
+    }
+    fs.renameSync(tmpPath, finalPath)
+    tmpPath = ''
+    const size = fs.statSync(finalPath).size
+    putEntry(indexKey, { pool, file: finalFile, size, lastUsed: Date.now(), url })
+  } catch (err) {
+    console.warn('[MediaCache] 后台缓存失败:', (err as Error).message)
+  } finally {
+    // 超时、断流、HTTP 错误留下的半截文件必须当场清掉，否则它既不进索引
+    // （永远无法命中）也不受配额约束，只能等下次启动清理
+    if (tmpPath) {
+      try {
+        fs.unlinkSync(tmpPath)
+      } catch {
+        // 忽略
+      }
+    }
+    inflight.delete(indexKey)
+  }
+}
+
+// ─── 命中解析 ────────────────────────────────────────────────
+
+function cacheUrlFor(pool: CachePool, file: string): string {
+  return `${CACHE_SCHEME}://localhost/${pool}/${encodeURIComponent(file)}`
+}
+
+/**
+ * 命中返回缓存协议地址；未命中返回 null。
+ * 文件名主体用 sha1(缓存键)：原键（直链、地址）随时会变，只有稳定键的哈希能当文件名。
+ * 拉新与档位无关：不限制档（0）不驱逐但照常下载，否则「不限制」会退化成只读缓存。
+ */
+function resolveCachedAsset(
+  pool: CachePool,
+  rawKey: string,
+  url: string,
+  headers: Record<string, string> | undefined,
+  extOf: (contentType: string | null, url: string) => string
+): { src: string | null } {
+  if (!initialized) return { src: null }
+  const stem = hashKey(rawKey)
+  const indexKey = bodyKey(pool, stem)
+  const entry = entries.get(indexKey)
+  if (entry && fs.existsSync(path.join(poolDirOf(pool), entry.file))) {
+    touchEntry(entry)
+    return { src: cacheUrlFor(pool, entry.file) }
+  }
+  // 索引有但文件没了：清掉脏条目（顺带让调用方回填曲库里的悬空引用）
+  if (entry) dropEntry(indexKey, entry)
+  // 不限制档照常拉新，配额只影响驱逐（见 evictPool）
+  void downloadToCache(pool, indexKey, stem, url, headers, extOf)
+  return { src: null }
+}
+
+/** 渲染层播放前调用：命中返回缓存协议地址；未命中返回 null 并触发后台下载 */
+export function resolveCachedAudio(
+  key: string,
+  url: string,
+  headers?: Record<string, string>
+): { src: string | null } {
+  return resolveCachedAsset('audio', key, url, headers, audioExtFrom)
+}
+
+/** 远端封面（在线曲目的 coverUrl）命中解析，语义与音频一致 */
+export function resolveCachedCover(
+  key: string,
+  url: string,
+  headers?: Record<string, string>
+): { src: string | null } {
+  return resolveCachedAsset('cover', key, url, headers, imageExtFrom)
+}
+
+// ─── 封面 / 歌词登记 ────────────────────────────────────────
+
+/**
+ * 忘记某个文件：文件被外部删除时由调用方通知（删曲目会清理其封面文件）。
+ * 不通知的话索引里会留下一个永远命不中却一直占额度的僵尸条目，占用只涨不降。
+ */
+export function forgetCachedFile(filePath: string): void {
+  forgetCachedFiles([filePath])
+}
+
+/** 批量版：移除整个扫描目录时逐条落盘会写出大量无效 IO，这里共用一次索引写入 */
+export function forgetCachedFiles(filePaths: readonly string[]): void {
+  if (!initialized || filePaths.length === 0) return
+  let changed = false
+  for (const filePath of filePaths) {
+    if (!filePath) continue
+    const abs = path.resolve(filePath)
+    const dir = path.dirname(abs)
+    const name = path.basename(abs)
+    for (const [key, entry] of entries) {
+      if (entry.file !== name || path.resolve(poolDirOf(entry.pool)) !== dir) continue
+      entries.delete(key)
+      const fk = fileKey(entry.pool, entry.file)
+      if (fileToKey.get(fk) === key) fileToKey.delete(fk)
+      changed = true
+      break
+    }
+  }
+  if (changed) saveIndex()
+}
+
+/**
+ * 封面落盘后登记（scanner / librarySource 写完文件调用）。
+ *
+ * 无论档位如何都要登记：封面提取本身是曲库功能，写下的文件必须计入占用，
+ * 否则它既不被配额约束、也不被「清空缓存」删掉，只会静默堆积（不限制档位下
+ * 尤其明显）。不限制档位不删文件由 evictPool 的配额为 0 保证，不靠跳过登记。
+ */
+export function registerCoverFile(trackId: string, filePath: string): void {
+  if (!initialized) return
+  const dir = poolDirOf('cover')
+  if (path.dirname(path.resolve(filePath)) !== path.resolve(dir)) return
+  let stat: fs.Stats
+  try {
+    stat = fs.statSync(filePath)
+  } catch {
+    return
+  }
+  putEntry(bodyKey('cover', trackId), {
+    pool: 'cover',
+    file: path.basename(filePath),
+    size: stat.size,
+    lastUsed: Date.now(),
+    trackId,
+  })
+}
+
+/**
+ * 读取歌词并刷新最近使用时间；文件不在时返回 null 由调用方走在线搜索。
+ * 档位只影响驱逐不影响读取，不限制档位下照读照写。
+ */
+export function readCachedLyrics(trackId: string): string | null {
+  if (!initialized) return null
+  const file = `${trackId}.lrc`
+  const abs = path.join(poolDirOf('lyrics'), file)
+  let content: string
+  try {
+    content = fs.readFileSync(abs, 'utf-8')
+  } catch {
+    const stale = entries.get(bodyKey('lyrics', trackId))
+    if (stale) dropEntry(bodyKey('lyrics', trackId), stale)
+    return null
+  }
+  const size = Buffer.byteLength(content, 'utf-8')
+  const indexKey = bodyKey('lyrics', trackId)
+  const entry = entries.get(indexKey)
+  if (entry) {
+    // 命中即刷新：歌词很小，读一次就更新使用时间，常用歌词不会被当冷数据清掉
+    entry.size = size
+    touchEntry(entry)
+  } else {
+    putEntry(indexKey, { pool: 'lyrics', file, size, lastUsed: Date.now(), trackId })
+  }
+  return content
+}
+
+/** 写入歌词并登记；不限制档位照常写盘，档位只决定是否驱逐 */
+export function writeCachedLyrics(trackId: string, content: string): string {
+  const dir = poolDirOf('lyrics')
+  const abs = path.join(dir, `${trackId}.lrc`)
+  if (!initialized) return abs
+  try {
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(abs, content, 'utf-8')
+  } catch (err) {
+    console.warn('[MediaCache] 歌词写入失败:', (err as Error).message)
+    return abs
+  }
+  putEntry(bodyKey('lyrics', trackId), {
+    pool: 'lyrics',
+    file: `${trackId}.lrc`,
+    size: Buffer.byteLength(content, 'utf-8'),
+    lastUsed: Date.now(),
+    trackId,
+  })
+  return abs
+}
+
+// ─── 协议与 IPC ─────────────────────────────────────────────
+
+/** aurora-cache://<pool>/<file> 处理：读本地缓存文件，支持 Range（seek 依赖） */
+export async function serveCachedMedia(request: Request): Promise<Response> {
+  try {
+    const url = new URL(request.url)
+    const segments = url.pathname
+      .replace(/^\/+/, '')
+      .split('/')
+      .map((s) => decodeURIComponent(s))
+    // 旧版本地址只有文件名（当时只有音频），按音频池兜底，老页面不会直接 404
+    const hasPool = segments.length > 1 && (POOLS as readonly string[]).includes(segments[0])
+    const pool: CachePool = hasPool ? (segments[0] as CachePool) : 'audio'
+    const file = hasPool ? segments[1] : segments[0]
+    if (!file) return new Response('', { status: 400 })
+
+    // 只认索引里的文件：路径来自索引而非请求，天然免疫路径穿越
+    const indexKey = fileToKey.get(fileKey(pool, file))
+    const entry = indexKey ? entries.get(indexKey) : undefined
+    if (!entry) return new Response('', { status: 404 })
+    entry.lastUsed = Date.now()
+    const filePath = path.join(poolDirOf(entry.pool), entry.file)
+    const stat = await fs.promises.stat(filePath)
+
+    const ext = path.extname(file).toLowerCase()
+    const mimeMap: Record<string, string> = {
+      '.mp3': 'audio/mpeg', '.flac': 'audio/flac', '.m4a': 'audio/mp4', '.aac': 'audio/aac',
+      '.ogg': 'audio/ogg', '.wav': 'audio/wav', '.opus': 'audio/ogg',
+      '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png',
+      '.webp': 'image/webp', '.gif': 'image/gif', '.bmp': 'image/bmp',
+    }
+    const mime = mimeMap[ext] || 'application/octet-stream'
+
+    // 命中即刷新 lastUsed：协议请求本身就是「正在使用」的最强信号
+    touchEntry(entry)
+
+    const range = request.headers.get('range')
+    if (range) {
+      const m = /bytes=(\d+)-(\d*)/.exec(range)
+      if (m) {
+        const start = parseInt(m[1], 10)
+        // 越界与倒序区间一律 416：照原样回 206 会给出 end ≥ size 的非法
+        // Content-Range，且声明长度与实际可读字节不符，播放端直接报错
+        if (start >= stat.size) {
+          return new Response('', {
+            status: 416,
+            headers: { 'Content-Range': `bytes */${stat.size}` },
+          })
+        }
+        const end = Math.min(m[2] ? parseInt(m[2], 10) : stat.size - 1, stat.size - 1)
+        if (end < start) {
+          return new Response('', {
+            status: 416,
+            headers: { 'Content-Range': `bytes */${stat.size}` },
+          })
+        }
+        // 流式返回：整段读进内存再 concat 会让一个大无损文件（几十上百 MB）
+        // 在主进程里峰值翻倍，叠加预加载足以把播放器顶崩
+        const stream = fs.createReadStream(filePath, { start, end })
+        return new Response(Readable.toWeb(stream) as unknown as ReadableStream, {
+          status: 206,
+          headers: {
+            'Content-Type': mime,
+            'Content-Range': `bytes ${start}-${end}/${stat.size}`,
+            'Content-Length': String(end - start + 1),
+            'Accept-Ranges': 'bytes',
+            'Access-Control-Allow-Origin': '*',
+          },
+        })
+      }
+    }
+    const buf = await fs.promises.readFile(filePath)
+    return new Response(buf, {
+      headers: { 'Content-Type': mime, 'Accept-Ranges': 'bytes', 'Access-Control-Allow-Origin': '*' },
+    })
+  } catch {
+    return new Response('', { status: 404 })
+  }
+}
+
+export function registerMediaCacheIpc(): void {
+  const validResolveReq = (req: { url?: unknown; key?: unknown } | undefined): boolean =>
+    !!req && typeof req.url === 'string' && /^https?:\/\//i.test(req.url) && !!req.key
+
+  ipcMain.handle(
+    'cache:resolve',
+    (_event, req: { url: string; key: string; headers?: Record<string, string> }) => {
+      if (!validResolveReq(req)) return { src: null }
+      return resolveCachedAudio(req.key, req.url, req.headers)
+    }
+  )
+
+  ipcMain.handle(
+    'cache:resolveCover',
+    (_event, req: { url: string; key: string; headers?: Record<string, string> }) => {
+      if (!validResolveReq(req)) return { src: null }
+      return resolveCachedCover(req.key, req.url, req.headers)
+    }
+  )
+
+  ipcMain.handle('cache:configure', (_event, opts: { limitMB: number }) => {
+    configureMediaCache(Number(opts?.limitMB))
+  })
+
+  ipcMain.handle('cache:usage', () => getCacheUsage())
+
+  ipcMain.handle('cache:clear', () => {
+    clearMediaCache()
+  })
+}
+
+export function cloudCache(stem: string, ext: string, size: number) {
+  const epoch = cacheEpoch
+  const key = bodyKey('audio', stem)
+  const file = stem + ext
+  const dest = path.join(poolDirOf('audio'), file)
+  const hit = initialized && entries.get(key)?.file === file && fs.statSync(dest, {throwIfNoEntry:false})?.size === size
+  return {
+    url: hit ? cacheUrlFor('audio', file) : null,
+    available: initialized && epoch === cacheEpoch && (!limitMB || size <= poolLimitBytes('audio')),
+    current: () => epoch === cacheEpoch,
+    createSink() {
+      if (!initialized || epoch !== cacheEpoch || (limitMB && size > poolLimitBytes('audio'))) return
+      const temp = dest + '.' + randomUUID() + '.part'
+      let closed = false
+      let fileHandle: Promise<fs.promises.FileHandle> | undefined
+      async function close() {
+        closed = true
+        if (fileHandle) await (await fileHandle).close()
+      }
+      return {
+        async write(offset: number, data: Uint8Array) {
+          if (closed || epoch !== cacheEpoch) throw Error('Cache cleared')
+          const handle = await (fileHandle ??= fs.promises.open(temp, 'wx'))
+          const { bytesWritten } = await handle.write(data, 0, data.length, offset)
+          if (bytesWritten !== data.length) throw Error('Incomplete cache write')
+        },
+        async finish() {
+          try {
+            await close()
+            if (epoch !== cacheEpoch || (limitMB && size > poolLimitBytes('audio')) || fs.statSync(temp).size !== size) return
+            fs.renameSync(temp, dest)
+            putEntry(key, { pool: 'audio', file, size, lastUsed: Date.now() })
+          } finally {
+            await fs.promises.unlink(temp).catch(() => {})
+          }
+        },
+        discard() {
+          void close().then(() => fs.promises.unlink(temp)).catch(() => {})
+        },
+      }
+    },
+  }
+}

@@ -1,0 +1,44 @@
+{
+  "name": "aurora-music",
+  "version": "0.8.21",
+  "description": "Aurora Music - 跨平台音乐播放器",
+  "private": true,
+  "license": "GPL-3.0-only",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/yib0601/aurora-music.git"
+  },
+  "homepage": "https://github.com/yib0601/aurora-music",
+  "scripts": {
+    "dev": "pnpm --filter @aurora/desktop dev",
+    "dev:app": "pnpm --filter @aurora/app dev",
+    "dev:desktop": "pnpm --filter @aurora/desktop dev",
+    "build": "pnpm -r build",
+    "build:app": "pnpm --filter @aurora/app build",
+    "build:desktop": "pnpm --filter @aurora/desktop build",
+    "build:deb": "bash build-deb.sh",
+    "build:android": "pnpm --filter @aurora/mobile build:android",
+    "preview": "pnpm --filter @aurora/app preview",
+    "install:all": "pnpm install",
+    "rebuild": "electron-rebuild -f -w better-sqlite3",
+    "verify:brand": "bash scripts/generate-icons.sh --check",
+    "verify:hall-error": "node scripts/verify-hall-error-message.cjs",
+    "verify:i18n": "node scripts/check-i18n.mjs",
+    "verify:i18n:strict": "node scripts/check-i18n.mjs --strict",
+    "verify:webview": "node scripts/verify-webview-compat.mjs"
+  },
+  "devDependencies": {
+    "@electron/rebuild": "^4.2.0",
+    "typescript": "^5.6.3"
+  },
+  "pnpm": {
+    "ignoredOptionalDependencies": [
+      "cpu-features"
+    ]
+  },
+  "packageManager": "pnpm@9.15.0",
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

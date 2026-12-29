@@ -1,0 +1,67 @@
+apply plugin: 'com.android.application'
+// AGP 9 已内置 Kotlin 支持，无需 apply 'org.jetbrains.kotlin.android'
+
+android {
+    namespace "com.aurora.music"
+    compileSdk rootProject.ext.compileSdkVersion
+    defaultConfig {
+        applicationId "app.tingjian.cloud"
+        minSdkVersion rootProject.ext.minSdkVersion
+        targetSdkVersion rootProject.ext.targetSdkVersion
+        // 版本号由发布流程注入（CI 取自 release tag，见 .github/workflows/release.yml），
+        // 本地不带参数构建时回退到默认值。若恒为 1，Android 无法把新包识别为「升级」。
+        versionCode project.hasProperty('auroraVersionCode')
+                ? project.property('auroraVersionCode').toString().toInteger() : 1
+        versionName project.hasProperty('auroraVersionName')
+                ? project.property('auroraVersionName').toString() : "1.0"
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        aaptOptions {
+             // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
+             // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#L61
+            ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
+        }
+    }
+    // 调试使用本机 debug keystore。发布构建单独签名。
+    buildTypes {
+        release {
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+}
+
+repositories {
+    flatDir{
+        dirs '../capacitor-cordova-android-plugins/src/main/libs', 'libs'
+    }
+}
+
+dependencies {
+    implementation fileTree(include: ['*.jar'], dir: 'libs')
+    implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
+    implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
+    implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
+    implementation project(':capacitor-android')
+    // MediaSession + 后台播放通知栏控件
+    implementation "androidx.media:media:$androidxMediaVersion"
+    // NativeHttp 插件用：HttpURLConnection 拒绝非标准动词（WebDAV 的 PROPFIND 会抛
+    // ProtocolException），OkHttp 接受任意 method 字符串。版本固定在 4.12.0（Kotlin 1.9
+    // 可编译，且是 4.x 最后一个维护版本）。
+    implementation "com.squareup.okhttp3:okhttp:4.12.0"
+    implementation "androidx.core:core-ktx:$androidxCoreKtxVersion"
+    testImplementation "junit:junit:$junitVersion"
+    androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
+    androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
+    implementation project(':capacitor-cordova-android-plugins')
+}
+
+apply from: 'capacitor.build.gradle'
+
+try {
+    def servicesJSON = file('google-services.json')
+    if (servicesJSON.text) {
+        apply plugin: 'com.google.gms.google-services'
+    }
+} catch(Exception e) {
+    logger.info("google-services.json not found, google-services plugin not applied. Push Notifications won't work")
+}
